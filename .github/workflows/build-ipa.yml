@@ -1,0 +1,161 @@
+name: Build iOS & iPadOS Unsigned IPA (ManulReader)
+
+on:
+  workflow_dispatch:
+    inputs:
+      archive_core:
+        description: "Archive core (full = includes Unrar.swift for RAR/CBR, lite = 100% Apple-native SDK)"
+        required: true
+        default: "full"
+        type: choice
+        options:
+          - full
+          - lite
+      bundle_id:
+        description: "Optional custom Bundle ID (e.g. com.yourname.manul)"
+        required: false
+        default: "com.manul.reader"
+        type: string
+      runner:
+        description: "macOS Runner label (e.g. macos-15-intel, macos-latest, macos-26-intel)"
+        required: false
+        default: "macos-15-intel"
+        type: string
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "project*.yml"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app /Applications/Xcode-*.app 2>/dev/null | grep -i -v "beta" | sort -V | tail -n 1)
+          if [ -z "$LATEST_XCODE" ]; then
+            LATEST_XCODE="/Applications/Xcode.app"
+          fi
+          echo "Selecting Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen (prebuilt binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          XG_BIN=$(find /tmp/xcodegen_pkg -type f -name xcodegen | head -n 1)
+          chmod +x "$XG_BIN"
+          echo "$(dirname "$XG_BIN")" >> "$GITHUB_PATH"
+          "$XG_BIN" --version
+
+      - name: Inject optional GitHub Secrets into BundledDefaults.plist
+        env:
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+          BAIDU_ACCESS_TOKEN: ${{ secrets.BAIDU_ACCESS_TOKEN }}
+          BAIDU_REFRESH_TOKEN: ${{ secrets.BAIDU_REFRESH_TOKEN }}
+          BAIDU_ROOT_PATH: ${{ secrets.BAIDU_ROOT_PATH }}
+          AI_TRANSLATE_API_KEY: ${{ secrets.AI_TRANSLATE_API_KEY }}
+          AI_TRANSLATE_BASE_URL: ${{ secrets.AI_TRANSLATE_BASE_URL }}
+          AI_TRANSLATE_MODEL: ${{ secrets.AI_TRANSLATE_MODEL }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib
+          path = "Resources/BundledDefaults.plist"
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
+          mapping = {
+              "BaiduAppKey": "BAIDU_APP_KEY",
+              "BaiduAppSecret": "BAIDU_SECRET_KEY",
+              "BaiduAccessToken": "BAIDU_ACCESS_TOKEN",
+              "BaiduRefreshToken": "BAIDU_REFRESH_TOKEN",
+              "BaiduRootPath": "BAIDU_ROOT_PATH",
+              "AITranslateAPIKey": "AI_TRANSLATE_API_KEY",
+              "AITranslateBaseURL": "AI_TRANSLATE_BASE_URL",
+              "AITranslateModel": "AI_TRANSLATE_MODEL",
+          }
+          injected = []
+          for plist_key, env_key in mapping.items():
+              val = os.environ.get(env_key, "").strip()
+              if val:
+                  data[plist_key] = val
+                  injected.append(plist_key)
+          with open(path, "wb") as f:
+              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+          print(f"Injected keys count: {len(injected)} ({', '.join(injected) if injected else 'none'})")
+          PY
+
+      - name: Generate Xcode project
+        run: |
+          CORE="${{ github.event.inputs.archive_core || 'full' }}"
+          BUNDLE_ID="${{ github.event.inputs.bundle_id || 'com.manul.reader' }}"
+          BUILD_NUM="${{ github.run_number }}"
+          if [ "$CORE" = "lite" ]; then
+            SPEC="project-lite.yml"
+          else
+            SPEC="project.yml"
+          fi
+          echo "Using spec: $SPEC with bundle id: $BUNDLE_ID, build number: $BUILD_NUM"
+          sed -i '' "s|com.manul.reader|${BUNDLE_ID}|g" "$SPEC"
+          sed -i '' "s|CFBundleVersion: \"1\"|CFBundleVersion: \"${BUILD_NUM}\"|g" "$SPEC"
+          sed -i '' "s|CURRENT_PROJECT_VERSION: \"1\"|CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"|g" "$SPEC"
+          xcodegen generate --spec "$SPEC"
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          CORE="${{ github.event.inputs.archive_core || 'full' }}"
+          if [ "$CORE" = "full" ]; then
+            xcodebuild -resolvePackageDependencies \
+              -project ManulReader.xcodeproj \
+              -scheme ManulReader
+          else
+            echo "Lite build uses zero external Swift Packages."
+          fi
+
+      - name: Build unsigned iOS/iPadOS .app
+        run: |
+          xcodebuild build \
+            -project ManulReader.xcodeproj \
+            -scheme ManulReader \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          CORE="${{ github.event.inputs.archive_core || 'full' }}"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ManulReader.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: ManulReader.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -r -9 "ManulReader-${CORE}-unsigned.ipa" Payload
+          ls -lh "ManulReader-${CORE}-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ManulReader-${{ github.event.inputs.archive_core || 'full' }}-unsigned-ipa
+          path: build/ManulReader-*-unsigned.ipa
+          retention-days: 30
