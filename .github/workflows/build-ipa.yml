@@ -17,9 +17,9 @@ on:
         default: "com.manul.reader"
         type: string
       runner:
-        description: "macOS Runner label (e.g. macos-15-intel, macos-latest, macos-26-intel)"
+        description: "macOS Runner label (e.g. macos-26-intel, macos-15-intel, macos-latest)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
         type: string
   push:
     branches:
@@ -33,7 +33,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
 
     steps:
