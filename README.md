@@ -40,7 +40,7 @@
      - `full`（默认）：集成 `Unrar.swift 0.6.0`，完整支持本地 RAR/CBR。
      - `lite`：100% 苹果原生 SDK，零第三方 Swift Package，极速出包。
    - `bundle_id`：默认 `com.manul.reader`，可改为自定义 Bundle ID。
-   - `runner`：默认 `macos-26-intel`（如需要可切换为 `macos-15-intel` 或 `macos-latest`）。
+   - `runner`：默认 `macos-latest`（如需要可切换为 `macos-26-intel` 或 `macos-15-intel`）。
 3. 下载 Artifact `ManulReader-full-unsigned-ipa.zip`，解压得到 `.ipa`，使用 TrollStore、SideStore、AltStore、轻松签或 Sideloadly 签名安装至 iPhone / iPad。
 
 ### 可选 GitHub Secrets 预置（免重填凭据）
