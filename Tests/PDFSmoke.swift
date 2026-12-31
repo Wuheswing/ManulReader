@@ -60,9 +60,13 @@ struct PDFSmoke {
         for index in [1, 0, 1] {
             let image = try await reader.render(index)
             precondition(image.width == 1467 && image.height == 2200)
-            let bytes = image.dataProvider!.data!
-            let pixel = CFDataGetBytePtr(bytes)![image.bytesPerRow * 100 + 400]
-            precondition(index == 0 ? pixel < 10 : pixel > 245)
+            // Sample via an explicit grayscale context, independent of native pixel packing.
+            let sample = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,
+                                   bytesPerRow: 8, space: CGColorSpaceCreateDeviceGray(),
+                                   bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            sample.draw(image, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+            let tone = sample.data!.load(fromByteOffset: 36, as: UInt8.self)
+            precondition(index == 0 ? tone < 10 : tone > 245, "Page \(index) tone \(tone)")
         }
         let reads = await file.reads
         precondition(reads == 1)
