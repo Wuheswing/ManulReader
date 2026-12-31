@@ -123,6 +123,7 @@ jobs:
           path: build/ManulReader-*-unsigned.ipa
           retention-days: 30
   reader-swipe:
+    if: inputs.runner != 'macos-26-intel'
     runs-on: macos-latest
     timeout-minutes: 18
     steps:
