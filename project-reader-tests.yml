@@ -1,0 +1,26 @@
+include:
+  - project-lite.yml
+targets:
+  ReaderUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Tests/ReaderUITests.swift
+    dependencies:
+      - target: ManulReader
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.manul.reader.uitests
+        TEST_TARGET_NAME: ManulReader
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+schemes:
+  ReaderSwipe:
+    build:
+      targets:
+        ManulReader: all
+        ReaderUITests: [test]
+    test:
+      targets:
+        - ReaderUITests

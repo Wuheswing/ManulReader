@@ -92,6 +92,16 @@ struct ReaderContainerView: View {
                 }
             }
 
+            if isLoadingPage && primaryDisplayImage != nil && direction.isHorizontalPaged {
+                HStack {
+                    ProgressView().tint(.white)
+                    Text(loadingStatusText).font(.caption).foregroundStyle(.white)
+                }
+                .padding(12)
+                .background(.black.opacity(0.72), in: Capsule())
+                .allowsHitTesting(false)
+            }
+
             if let loadError {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -200,7 +210,8 @@ struct ReaderContainerView: View {
                         showHUD.toggle()
                     }
                 },
-                onTapRight: { handleEdgeTap(isLeft: false) }
+                onTapRight: { handleEdgeTap(isLeft: false) },
+                onPageTurn: { turnPage(forward: $0) }
             )
             .ignoresSafeArea()
         } else {
@@ -360,6 +371,26 @@ struct ReaderContainerView: View {
             VStack(spacing: 10) {
                 aiToolbarPill
 
+                if direction.isHorizontalPaged && totalPages > 0 {
+                    HStack(spacing: 8) {
+                        Button("上一页") { turnPage(forward: false) }
+                            .accessibilityIdentifier("reader.previous")
+                        Spacer(minLength: 2)
+                        Text(direction == .rightToLeft ? "右滑或上滑翻页" : "左滑或上滑翻页")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Spacer(minLength: 2)
+                        Button("下一页") { turnPage(forward: true) }
+                            .accessibilityIdentifier("reader.next")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .padding(.horizontal, 18)
+                }
+
                 if liveChapters.count > 1 {
                     HStack(spacing: 16) {
                         Button {
@@ -391,6 +422,7 @@ struct ReaderContainerView: View {
 
                 HStack(spacing: 12) {
                     Text("\(totalPages > 0 ? currentPageIndex + 1 : 0)")
+                        .accessibilityIdentifier("reader.page")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(width: 34)
@@ -684,7 +716,11 @@ struct ReaderContainerView: View {
 
     private func handleEdgeTap(isLeft: Bool) {
         let forward = (direction == .rightToLeft) ? isLeft : !isLeft
-        let effectiveForward = store.settings.tapZoneReversed ? !forward : forward
+        turnPage(forward: store.settings.tapZoneReversed ? !forward : forward)
+    }
+
+    private func turnPage(forward effectiveForward: Bool) {
+        guard totalPages > 0, direction.isHorizontalPaged else { return }
 
         if isGuidedPanelMode && !detectedPanels.isEmpty {
             if effectiveForward {
@@ -703,8 +739,9 @@ struct ReaderContainerView: View {
             return
         }
 
-        let step = (secondaryDisplayImage != nil) ? 2 : 1
-        stepPage(delta: effectiveForward ? step : -step, jumpToLastPanel: false)
+        let step = secondaryDisplayImage == nil ? 1 : 2
+        let back = currentPageIndex == 1 ? 1 : step
+        stepPage(delta: effectiveForward ? step : -back, jumpToLastPanel: false)
     }
 
     private func stepPage(delta: Int, jumpToLastPanel: Bool) {
@@ -714,7 +751,7 @@ struct ReaderContainerView: View {
             if hasNextChapter {
                 switchChapter(offset: 1, startAtLastPage: false)
             } else {
-                showTransientStatus("已经是最后一页")
+                showTransientStatus(totalPages == 1 ? "当前文件只识别到 1 页" : "已经是最后一页")
             }
             return
         }
@@ -722,7 +759,7 @@ struct ReaderContainerView: View {
             if hasPrevChapter {
                 switchChapter(offset: -1, startAtLastPage: true)
             } else {
-                showTransientStatus("已经是第一页")
+                showTransientStatus(direction == .rightToLeft ? "已在首页，向右或向上滑动看下一页" : "已在首页，向左或向上滑动看下一页")
             }
             return
         }

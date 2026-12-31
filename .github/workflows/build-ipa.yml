@@ -122,3 +122,23 @@ jobs:
           name: ManulReader-${{ github.event.inputs.archive_core || 'full' }}-unsigned-ipa
           path: build/ManulReader-*-unsigned.ipa
           retention-days: 30
+  reader-swipe:
+    runs-on: macos-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise page turns against a multi-block PDF
+        run: |
+          set -eo pipefail
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          XG_BIN=$(find /tmp/xcodegen_pkg -type f -name xcodegen | head -n 1)
+          chmod +x "$XG_BIN"
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(i["udid"] for k in sorted(d, reverse=True) if "iOS" in k for i in d[k] if i["name"].startswith("iPhone")))')
+          xcrun simctl boot "$DEVICE" || true
+          cp Tests/ReaderFixture.swift Sources/App/ManulReaderApp.swift
+          "$XG_BIN" generate --spec project-reader-tests.yml
+          python3 Tests/pdf_server.py &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          xcodebuild test -project ManulReader.xcodeproj -scheme ReaderSwipe -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO

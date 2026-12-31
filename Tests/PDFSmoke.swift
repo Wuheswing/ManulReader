@@ -26,6 +26,18 @@ private actor MockFile: RandomAccessByteSource {
 @main
 struct PDFSmoke {
     static func main() async throws {
+        let right = CGPoint(x: 90, y: 3)
+        let left = CGPoint(x: -90, y: 3)
+        for direction in [ReadingDirection.leftToRight, .rightToLeft] {
+            let rtl = direction == .rightToLeft
+            precondition(direction.pageTurn(translation: right, velocity: .zero) == rtl)
+            precondition(direction.pageTurn(translation: left, velocity: .zero) == !rtl)
+            precondition(direction.pageTurn(translation: CGPoint(x: 2, y: -90), velocity: .zero) == true)
+            precondition(direction.pageTurn(translation: CGPoint(x: 2, y: 90), velocity: .zero) == false)
+            precondition(direction.pageTurn(translation: CGPoint(x: 6, y: 1), velocity: .zero) == nil)
+            precondition(direction.pageTurn(translation: CGPoint(x: 60, y: 60), velocity: .zero) == nil)
+        }
+        precondition(ReadingDirection.verticalWebtoon.pageTurn(translation: left, velocity: .zero) == nil)
         // Exercise a cross-block read and a short final block without a network.
         let block = 512 * 1024
         var sample = Data(repeating: 17, count: block)

@@ -231,6 +231,20 @@ enum ReadingDirection: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Return nil for taps, ambiguous diagonals and continuous scrolling.
+    func pageTurn(translation: CGPoint, velocity: CGPoint) -> Bool? {
+        guard isHorizontalPaged else { return nil }
+        let horizontal = abs(translation.x) > abs(translation.y)
+        let distance = horizontal ? translation.x : translation.y
+        let cross = horizontal ? translation.y : translation.x
+        let speed = horizontal ? velocity.x : velocity.y
+        guard abs(distance) > abs(cross) * 1.2,
+              abs(distance) >= 42 || (abs(distance) >= 18 && abs(speed) >= 420 && distance * speed > 0)
+        else { return nil }
+        if !horizontal { return distance < 0 }
+        return self == .rightToLeft ? distance > 0 : distance < 0
+    }
+
     var isHorizontalPaged: Bool {
         self != .verticalWebtoon
     }

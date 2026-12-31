@@ -20,6 +20,7 @@ struct ZoomablePageCanvas: UIViewRepresentable {
     let onTapLeft: () -> Void
     let onTapCenter: () -> Void
     let onTapRight: () -> Void
+    let onPageTurn: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -79,6 +80,12 @@ struct ZoomablePageCanvas: UIViewRepresentable {
         singleTap.require(toFail: doubleTap)
         singleTap.cancelsTouchesInView = false
         scrollView.addGestureRecognizer(singleTap)
+
+        // The fitted image has no scrollable overflow. Observe the drag directly.
+        let turn = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.turnPage(_:)))
+        turn.maximumNumberOfTouches = 1
+        turn.delegate = context.coordinator
+        scrollView.addGestureRecognizer(turn)
 
         return scrollView
     }
@@ -190,7 +197,7 @@ struct ZoomablePageCanvas: UIViewRepresentable {
 
     // MARK: - Coordinator
 
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: ZoomablePageCanvas
         weak var scrollView: UIScrollView?
         var contentContainer: UIView?
@@ -241,6 +248,29 @@ struct ZoomablePageCanvas: UIViewRepresentable {
             scrollView.zoom(to: padded, animated: animated)
         }
 
+        private var canTurn: Bool {
+            guard let scrollView else { return false }
+            return !scrollView.isZooming && !scrollView.isZoomBouncing &&
+                scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            canTurn
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other === scrollView?.panGestureRecognizer || other === scrollView?.pinchGestureRecognizer
+        }
+
+        @objc func turnPage(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, canTurn, let view = scrollView else { return }
+            let drag = pan.translation(in: view)
+            let speed = pan.velocity(in: view)
+            guard let forward = parent.direction.pageTurn(translation: drag, velocity: speed) else { return }
+            parent.onPageTurn(forward)
+        }
+
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
             guard let scrollView else { return }
             if scrollView.zoomScale > 1.05 {
@@ -272,7 +302,7 @@ struct ZoomablePageCanvas: UIViewRepresentable {
                 }
             }
             let w = max(1, scrollView.bounds.width)
-            let relX = loc.x / w
+            let relX = (loc.x - scrollView.bounds.minX) / w
             if relX < 0.30 {
                 parent.onTapLeft()
             } else if relX > 0.70 {
