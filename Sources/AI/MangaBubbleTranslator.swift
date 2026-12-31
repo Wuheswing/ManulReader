@@ -308,7 +308,9 @@ enum MangaBubbleTranslator {
 
     private static func parseTranslationMap(from content: String) -> [String: String] {
         var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
+        if let start = cleaned.firstIndex(of: "{"),
+           let end = cleaned.lastIndex(of: "}"),
+           start <= end {
             cleaned = String(cleaned[start...end])
         }
         guard let data = cleaned.data(using: .utf8),
@@ -463,15 +465,11 @@ struct SystemTranslationHostView: View {
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
+            .onAppear {
+                triggerPendingIfNeeded()
+            }
             .onChange(of: coordinator.requestToken) { _, _ in
-                guard !coordinator.pendingCandidates.isEmpty else { return }
-                let nextSource = coordinator.pendingSourceLanguage
-                let nextTarget = coordinator.pendingTargetLanguage ?? Locale.Language(identifier: "zh-Hans")
-                if configuration?.source == nextSource && configuration?.target == nextTarget {
-                    configuration?.invalidate()
-                } else {
-                    configuration = TranslationSession.Configuration(source: nextSource, target: nextTarget)
-                }
+                triggerPendingIfNeeded()
             }
             .translationTask(configuration) { session in
                 let payload = await MainActor.run { coordinator.consumePending() }
@@ -512,6 +510,17 @@ struct SystemTranslationHostView: View {
                     }
                 }
             }
+    }
+
+    private func triggerPendingIfNeeded() {
+        guard !coordinator.pendingCandidates.isEmpty else { return }
+        let nextSource = coordinator.pendingSourceLanguage
+        let nextTarget = coordinator.pendingTargetLanguage ?? Locale.Language(identifier: "zh-Hans")
+        if configuration != nil, configuration?.source == nextSource, configuration?.target == nextTarget {
+            configuration?.invalidate()
+        } else {
+            configuration = TranslationSession.Configuration(source: nextSource, target: nextTarget)
+        }
     }
 }
 #endif

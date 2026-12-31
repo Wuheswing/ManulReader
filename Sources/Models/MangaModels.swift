@@ -200,9 +200,9 @@ enum MangaFormat: String, Codable, CaseIterable, Hashable {
 
     var supportsRemoteRangeStreaming: Bool {
         switch self {
-        case .cbz, .zip, .epub, .imageFolder:
+        case .cbz, .zip, .epub, .imageFolder, .pdf:
             return true
-        case .cbr, .rar, .pdf, .demo:
+        case .cbr, .rar, .demo:
             return false
         }
     }

@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import PDFKit
+import ImageIO
 
 #if canImport(Unrar)
 import Unrar
@@ -43,6 +44,32 @@ enum LocalArchiveService {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
+    }
+
+    static var archiveStreamCacheDirectory: URL {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let dir = caches.appendingPathComponent("ManulArchiveCache", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    /// Memory-safe downsampled image decoder using ImageIO to prevent Jetsam OOM crashes on huge raw scans.
+    static func decodeNormalizedImage(from data: Data, maxPixelSize: CGFloat = 3200) -> UIImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+            }
+        }
+        return UIImage(data: data)?.normalizedUpImage()
     }
 
     static var coreMLModelsDirectory: URL {

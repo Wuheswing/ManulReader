@@ -53,7 +53,7 @@ struct BookDetailView: View {
                     badge(book.format.label)
                     badge("\(book.effectiveTotalPages) 页")
                     if book.format.supportsRemoteRangeStreaming && book.sourceType != .local {
-                        badge("免解压直读")
+                        badge(book.format == .pdf ? "分段直读" : "免解压直读")
                     }
                 }
 
@@ -141,7 +141,7 @@ struct BookDetailView: View {
                     if chapter.sourceType != .local && !chapter.isDownloadedOffline {
                         if let prog = store.offlineDownloadProgress[chapter.id] {
                             VStack(spacing: 2) {
-                                ProgressView(value: Double(prog.done), total: Double(max(1, prog.total)))
+                                ProgressView(value: Double(min(prog.done, max(1, prog.total))), total: Double(max(1, prog.total)))
                                     .frame(width: 56)
                                 Text("\(prog.done)/\(prog.total)")
                                     .font(.caption2.monospacedDigit())

@@ -19,7 +19,7 @@ on:
       runner:
         description: "macOS Runner label (e.g. macos-latest, macos-26-intel, macos-15-intel)"
         required: false
-        default: "macos-latest"
+        default: "macos-26-intel"
         type: string
   push:
     branches:
@@ -28,7 +28,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 45
 
     steps:
@@ -46,6 +46,11 @@ jobs:
           sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
           xcodebuild -version
           swift --version
+
+      - name: Test PDF streaming and retry
+        run: |
+          swiftc -parse-as-library Sources/Models/MangaModels.swift Sources/Services/{ByteReader,RangeHTTPClient,StreamingZipArchive,StreamingPDF}.swift Tests/PDFSmoke.swift -o "$RUNNER_TEMP/pdf-smoke"
+          "$RUNNER_TEMP/pdf-smoke"
 
       - name: Install XcodeGen (prebuilt binary)
         run: |
