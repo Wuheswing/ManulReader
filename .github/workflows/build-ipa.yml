@@ -1,0 +1,54 @@
+name: MochiShelf
+on:
+  push:
+    branches: [rebuild/mochishelf]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26-intel
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Tools/setup.sh
+      - name: Build iPhone and iPad
+        run: |
+          set -o pipefail
+          xcodebuild -project MochiShelf.xcodeproj -scheme MochiShelf -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build | tee build.log | tail -40
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/MochiShelf.app Payload/
+          zip -q -r MochiShelf-$GITHUB_RUN_NUMBER-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MochiShelf-iOS
+          path: '*.ipa'
+          if-no-files-found: error
+  iPad:
+    runs-on: macos-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Tools/setup.sh
+      - name: Library and PDF interaction
+        run: |
+          set -eo pipefail
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(i["udid"] for k in sorted(d, reverse=True) if "iOS" in k for i in d[k] if i["name"].startswith("iPad Pro")))')
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE" || true
+          python3 Tests/server.py &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          xcodebuild test -project MochiShelf.xcodeproj -scheme MochiShelf -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath Run.xcresult CODE_SIGNING_ALLOWED=NO | tee simulator.log | tail -80
+      - if: always()
+        run: |
+          mkdir -p shots
+          find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data" -name 'Mochi-*.png' -exec cp {} shots/ \; || true
+          xcrun xcresulttool export attachments --path Run.xcresult --output-path shots/attachments || true
+          grep 'error:' simulator.log || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPad-preview
+          path: shots

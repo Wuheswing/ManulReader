@@ -1,0 +1,9 @@
+.DS_Store
+*.xcodeproj/
+Info.plist
+*.ipa
+build/
+*.xcresult
+*.zip
+*.log
+__pycache__/

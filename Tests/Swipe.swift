@@ -1,0 +1,56 @@
+import XCTest
+import UIKit
+final class ShelfTests:XCTestCase {
+    @MainActor func testReading() throws {
+        continueAfterFailure=false
+        let app=XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(5)
+        let shot=app.screenshot()
+        let a=XCTAttachment(screenshot:shot)
+        a.name="Library";a.lifetime = .keepAlways;add(a)
+        try shot.pngRepresentation.write(to:FileManager.default.temporaryDirectory.appendingPathComponent("Mochi-Library.png"))
+        app.terminate()
+        let host="http://127.0.0.1:18772"
+        app.launchEnvironment["TEST_PDF"]=host+"/comic.pdf"
+        app.launchEnvironment["TEST_SIZE"]=try String(contentsOf:URL(string:host+"/size")!,encoding:.utf8)
+        app.launchArguments=["-repair","1","-rtl","YES","-split","YES"]
+        app.launch()
+        let label=app.staticTexts["pagination"]
+        XCTAssertTrue(label.waitForExistence(timeout:40),app.debugDescription)
+        func check(_ expected:String,_ channels:[Bool]) {
+            let limit=Date().addingTimeInterval(25)
+            var bytes=[UInt8](repeating:0,count:4)
+            while Date()<limit {
+                if label.label.contains(expected),let img=app.screenshot().image.cgImage {
+                    let part=img.cropping(to:CGRect(x:img.width/2,y:img.height*2/5,width:4,height:4))!
+                    bytes.withUnsafeMutableBytes { buffer in
+                        let c=CGContext(data:buffer.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+                        c.draw(part,in:CGRect(x:0,y:0,width:1,height:1))
+                    }
+                    if (0..<3).allSatisfy({channels[$0] ? bytes[$0]>180:bytes[$0]<65}) {
+                        print("PASS rendered \(label.label) \(bytes)");return
+                    }
+                }
+                Thread.sleep(forTimeInterval:0.4)
+            }
+            XCTFail("Expected \(expected) actual \(label.label) \(bytes) \(app.debugDescription.prefix(1800))")
+        }
+        func swipe(_ start:CGFloat,_ end:CGFloat) {
+            let p=app.coordinate(withNormalizedOffset:CGVector(dx:start,dy:0.45))
+            p.press(forDuration:0.1,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:end,dy:0.45)))
+        }
+        check("1 / 3",[true,false,false])
+        swipe(0.3,0.7)
+        check("右半页",[false,true,false])
+        swipe(0.3,0.7)
+        check("左半页",[false,false,true])
+        app.buttons["next"].tap()
+        check("3 / 3",[true,false,true])
+        swipe(0.7,0.3)
+        check("左半页",[false,false,true])
+        app.buttons["previous"].tap()
+        check("右半页",[false,true,false])
+    }
+}
