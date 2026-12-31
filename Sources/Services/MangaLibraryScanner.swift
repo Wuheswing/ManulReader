@@ -548,6 +548,8 @@ actor CoverThumbnailLoader {
                 imageData = try await fetchFirstImageFromFolder(chapter: firstChapter, source: source)
             case .cbz, .zip, .epub:
                 imageData = try await fetchFirstImageFromRemoteZip(chapter: firstChapter, source: source)
+            case .pdf:
+                imageData = try await fetchFirstPageFromRemotePDF(chapter: firstChapter, source: source)
             default:
                 imageData = nil
             }
@@ -586,18 +588,17 @@ actor CoverThumbnailLoader {
         }
     }
 
-    private func fetchFirstImageFromRemoteZip(chapter: MangaChapter, source: MangaSource) async throws -> Data? {
-        let byteSource: HTTPRangeByteSource
+    private func makeByteSource(chapter: MangaChapter, source: MangaSource) throws -> HTTPRangeByteSource? {
         switch source.type {
         case .baiduNetdisk:
-            byteSource = BaiduNetdiskClient(source: source).makeRangeByteSource(
+            return BaiduNetdiskClient(source: source).makeRangeByteSource(
                 fsId: chapter.remoteFsId,
                 path: chapter.remotePath,
                 knownSize: chapter.fileSize
             )
         case .webdav:
             let pwd = KeychainHelper.password(for: source.id)
-            byteSource = try WebDAVClient(source: source, password: pwd).makeRangeByteSource(
+            return try WebDAVClient(source: source, password: pwd).makeRangeByteSource(
                 path: chapter.remotePath,
                 knownSize: chapter.fileSize
             )
@@ -606,17 +607,32 @@ actor CoverThumbnailLoader {
             guard let dl = chapter.remoteDownloadURL ?? (chapter.remotePath.hasPrefix("http") ? chapter.remotePath : nil) else {
                 return nil
             }
-            byteSource = try OPDSClient(source: source, password: pwd).makeRangeByteSource(
+            return try OPDSClient(source: source, password: pwd).makeRangeByteSource(
                 downloadURLString: dl,
                 knownSize: chapter.fileSize
             )
         case .local:
             return nil
         }
+    }
 
+    private func fetchFirstImageFromRemoteZip(chapter: MangaChapter, source: MangaSource) async throws -> Data? {
+        guard let byteSource = try makeByteSource(chapter: chapter, source: source) else {
+            return nil
+        }
         let archive = StreamingZipArchive(source: byteSource)
         let entries = try await archive.imageEntries()
         guard let coverEntry = entries.first else { return nil }
         return try await archive.extractEntry(coverEntry)
+    }
+
+    private func fetchFirstPageFromRemotePDF(chapter: MangaChapter, source: MangaSource) async throws -> Data? {
+        guard let byteSource = try makeByteSource(chapter: chapter, source: source) else {
+            return nil
+        }
+        let totalLen = try await byteSource.totalLength
+        let pdf = StreamingPDF(source: byteSource, length: totalLen)
+        let cg = try await pdf.render(0)
+        return UIImage(cgImage: cg, scale: 1.0, orientation: .up).jpegData(compressionQuality: 0.76)
     }
 }

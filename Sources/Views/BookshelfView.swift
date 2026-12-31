@@ -64,6 +64,12 @@ struct BookshelfView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if store.isScanning {
+                    scanningStatusBanner
+                } else if !store.sources.isEmpty && !store.books.contains(where: { !$0.isDemo && $0.sourceType != .local }) {
+                    promptScanBanner
+                }
+
                 if let latest = continueBook, searchText.isEmpty && selectedFilter == .all {
                     continueReadingBanner(latest)
                 }
@@ -74,12 +80,16 @@ struct BookshelfView: View {
                     selectedFilter == .all || (selectedFilter == .baidu && src.type == .baiduNetdisk)
                         || (selectedFilter == .remote && src.type == .webdav)
                 }
-                if !visibleSources.isEmpty {
+                let showingCloudPDF = !visibleSources.isEmpty && store.books.contains { book in
+                    !book.isDemo && book.chapters.contains { $0.format == .pdf }
+                        && visibleSources.contains { $0.id == book.sourceID }
+                }
+                if showingCloudPDF {
                     CloudPDFSection(sources: visibleSources, search: searchText)
                 }
 
                 if filteredBooks.isEmpty {
-                    if visibleSources.isEmpty { emptyShelfState }
+                    if !showingCloudPDF { emptyShelfState }
                 } else if store.settings.bookshelfLayout == .physicalSpines {
                     physicalBookshelfSection
                 } else {
@@ -94,7 +104,23 @@ struct BookshelfView: View {
         .refreshable { if !store.isScanning { await store.scanAllSources() } }
         .searchable(text: $searchText, prompt: "搜索漫画标题、作者或标签")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !store.sources.isEmpty {
+                    Button {
+                        Task { await store.scanAllSources() }
+                    } label: {
+                        if store.isScanning {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.body)
+                        }
+                    }
+                    .disabled(store.isScanning)
+                    .accessibilityLabel("自动扫描网盘与书库漫画")
+                }
+
                 Menu {
                     Picker("书架视图", selection: $store.settings.bookshelfLayout) {
                         ForEach(BookshelfLayoutMode.allCases) { mode in
@@ -103,6 +129,14 @@ struct BookshelfView: View {
                         }
                     }
                     Divider()
+                    if !store.sources.isEmpty {
+                        Button {
+                            Task { await store.scanAllSources() }
+                        } label: {
+                            Label("自动扫描网盘/书库漫画", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(store.isScanning)
+                    }
                     Button {
                         showFileImporter = true
                     } label: {
@@ -146,6 +180,65 @@ struct BookshelfView: View {
             }
         }
         return types
+    }
+
+    // MARK: - Cloud Scanning Banners
+
+    private var scanningStatusBanner: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(palette.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("正在自动扫描网盘漫画…")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                Text(store.scanStatusMessage.isEmpty ? "正在检索目录与聚合分卷..." : store.scanStatusMessage)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button("停止") {
+                store.cancelScan()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.accent)
+        }
+        .padding(14)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.subtleBorder, lineWidth: 1)
+        )
+    }
+
+    private var promptScanBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "icloud.and.arrow.down")
+                .font(.title2)
+                .foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("已连接云端书库")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                Text("点击自动扫描网盘内漫画压缩包、PDF 与图集文件夹")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+            }
+            Spacer()
+            Button("自动扫描") {
+                Task { await store.scanAllSources() }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
+        }
+        .padding(14)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.subtleBorder, lineWidth: 1)
+        )
     }
 
     // MARK: - Continue Reading Card
@@ -314,6 +407,9 @@ struct BookshelfView: View {
             } label: {
                 Label("从书架移除", systemImage: "trash")
             }
+        }
+        .task(id: book.id) {
+            await store.loadCoverIfNeeded(for: book)
         }
     }
 
