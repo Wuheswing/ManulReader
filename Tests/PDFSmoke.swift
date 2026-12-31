@@ -42,8 +42,8 @@ struct PDFSmoke {
         let writer = CGContext(consumer: consumer, mediaBox: &box, nil)!
         for gray in [CGFloat(0), CGFloat(1)] {
             writer.beginPDFPage(nil)
-            writer.setFillColor(gray: gray, alpha: 1)
-            writer.fill(box)
+            writer.setFillColor(red: gray, green: gray, blue: gray, alpha: 1)
+            writer.fill(CGRect(x: 0, y: 0, width: 200, height: 300))
             writer.endPDFPage()
         }
         writer.closePDF()
@@ -64,7 +64,7 @@ struct PDFSmoke {
             let sample = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,
                                    bytesPerRow: 8, space: CGColorSpaceCreateDeviceGray(),
                                    bitmapInfo: CGImageAlphaInfo.none.rawValue)!
-            sample.draw(image, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+            sample.draw(image, in: CGRect(x: -700, y: -1100, width: image.width, height: image.height))
             let tone = sample.data!.load(fromByteOffset: 36, as: UInt8.self)
             precondition(index == 0 ? tone < 10 : tone > 245, "Page \(index) tone \(tone)")
         }
