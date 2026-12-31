@@ -36,7 +36,13 @@ final class BookshelfStore: ObservableObject {
     @Published var toastMessage: String?
     @Published var toastIsError: Bool = false
     @Published var offlineDownloadProgress: [UUID: (done: Int, total: Int)] = [:]
+    @Published var isScanning: Bool = false
+    @Published var scanStatusMessage: String = ""
+    @Published var scannedFoundCount: Int = 0
 
+    private var scanBatch = UUID()
+    private var scanGeneration = UUID()
+    private var activeScanTask: Task<Void, Never>?
     private let booksKey = "manul_books_v1"
     private let sourcesKey = "manul_sources_v1"
     private let settingsKey = "manul_settings_v1"
@@ -57,6 +63,12 @@ final class BookshelfStore: ObservableObject {
         bootstrapBundledDefaultsIfNeeded()
         if books.isEmpty && !settings.hasImportedDemoBooks {
             loadDemoBooks()
+        }
+        // Refresh configured cloud libraries even when older manually added books exist.
+        if !sources.isEmpty {
+            Task { [weak self] in
+                await self?.scanAllSources()
+            }
         }
     }
 
@@ -216,7 +228,8 @@ final class BookshelfStore: ObservableObject {
         password: String = "",
         baiduAccessToken: String = "",
         baiduRefreshToken: String = "",
-        baiduAppSecret: String = ""
+        baiduAppSecret: String = "",
+        autoScan: Bool = true
     ) {
         if let idx = sources.firstIndex(where: { $0.id == source.id }) {
             sources[idx] = source
@@ -238,10 +251,167 @@ final class BookshelfStore: ObservableObject {
             KeychainHelper.savePassword(password, sourceID: source.id)
         }
         saveSources()
-        showToast("已保存数据源：\(source.name)")
+        showToast("已保存数据源：\(source.name)\(autoScan ? "，正在自动扫描漫画..." : "")")
+        if autoScan && source.type != .local {
+            Task { [weak self] in
+                await self?.scanSource(source)
+            }
+        }
+    }
+
+    // MARK: - Automatic Cloud Library Scanning & Cover Thumbnails
+
+    func cancelScan() {
+        scanBatch = UUID()
+        scanGeneration = UUID()
+        activeScanTask?.cancel()
+        activeScanTask = nil
+        isScanning = false
+        scanStatusMessage = "已停止扫描"
+    }
+
+    func scanAllSources() async {
+        let targets = sources.filter { $0.type != .local }
+        guard !targets.isEmpty else { return }
+        let batch = UUID()
+        scanBatch = batch
+        for src in targets {
+            guard scanBatch == batch, !Task.isCancelled else { break }
+            await scanSource(src, batch: batch)
+        }
+    }
+
+    func scanSource(_ source: MangaSource, overrideRootPath: String? = nil, batch: UUID? = nil) async {
+        if batch == nil { scanBatch = UUID() }
+        guard source.type != .local else { return }
+        if isScanning {
+            activeScanTask?.cancel()
+        }
+
+        let generation = UUID()
+        scanGeneration = generation
+        isScanning = true
+        scannedFoundCount = 0
+        let rootLabel = overrideRootPath ?? (source.rootPath.isEmpty ? "/" : source.rootPath)
+        scanStatusMessage = "正在扫描「\(source.name)」(\(rootLabel))..."
+
+        let direction = settings.defaultDirection
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let discovered = try await MangaLibraryScanner.scan(
+                    source: source,
+                    rootPathOverride: overrideRootPath,
+                    maxDepth: 5,
+                    defaultDirection: direction
+                ) { [weak self] msg, partialBooks in
+                    await MainActor.run {
+                        guard let self, self.scanGeneration == generation else { return }
+                        self.scanStatusMessage = msg
+                        if !partialBooks.isEmpty {
+                            self.scannedFoundCount = partialBooks.count
+                            self.mergeScannedBooks(partialBooks, sourceID: source.id)
+                        }
+                    }
+                }
+                await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
+                    self.mergeScannedBooks(discovered, sourceID: source.id)
+                    self.isScanning = false
+                    self.scanStatusMessage = ""
+                    if discovered.isEmpty {
+                        self.showToast("在「\(source.name)」\(rootLabel) 下未发现漫画文件，可在目录中手动指定漫画文件夹", isError: true)
+                    } else {
+                        self.showToast("已从「\(source.name)」自动读取 \(discovered.count) 部漫画")
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
+                    self.isScanning = false
+                    self.scanStatusMessage = ""
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
+                    self.isScanning = false
+                    self.scanStatusMessage = ""
+                    self.showToast("扫描「\(source.name)」失败：\(error.localizedDescription)", isError: true)
+                }
+            }
+        }
+        activeScanTask = task
+        await task.value
+        if activeScanTask == task {
+            activeScanTask = nil
+        }
+    }
+
+    private func mergeScannedBooks(_ discovered: [MangaBook], sourceID: UUID) {
+        guard !discovered.isEmpty else { return }
+        var updated = books
+
+        for incoming in discovered {
+            let incomingPaths = Set(incoming.chapters.map(\.remotePath))
+            if let existingIdx = updated.firstIndex(where: { existing in
+                guard existing.sourceID == sourceID else { return false }
+                let existingPaths = Set(existing.chapters.map(\.remotePath))
+                return !existingPaths.isDisjoint(with: incomingPaths)
+            }) {
+                var merged = updated[existingIdx]
+                // Merge chapter progress & metadata safely
+                var chaptersByPath = Dictionary(merged.chapters.map { ($0.remotePath, $0) }, uniquingKeysWith: { first, _ in first })
+                var mergedChapters: [MangaChapter] = []
+                for incCh in incoming.chapters {
+                    if var oldCh = chaptersByPath[incCh.remotePath] {
+                        oldCh.remoteFsId = incCh.remoteFsId ?? oldCh.remoteFsId
+                        oldCh.fileSize = incCh.fileSize > 0 ? incCh.fileSize : oldCh.fileSize
+                        if !incCh.imageRefs.isEmpty {
+                            oldCh.imageRefs = incCh.imageRefs
+                            oldCh.totalPages = incCh.totalPages
+                        }
+                        mergedChapters.append(oldCh)
+                        chaptersByPath.removeValue(forKey: incCh.remotePath)
+                    } else {
+                        mergedChapters.append(incCh)
+                    }
+                }
+                // Partial scans must not drop existing volumes or reset the current chapter.
+                let currentID = merged.activeChapter?.id
+                mergedChapters.append(contentsOf: merged.chapters.filter { !incomingPaths.contains($0.remotePath) })
+                merged.chapters = mergedChapters
+                merged.currentChapterIndex = mergedChapters.firstIndex { $0.id == currentID } ?? 0
+                merged.totalPages = merged.effectiveTotalPages
+                updated[existingIdx] = merged
+            } else {
+                updated.append(incoming)
+            }
+        }
+
+        // Keep real cloud/local books ahead of built-in demo samples
+        let realBooks = updated.filter { !$0.isDemo }
+        let demoBooks = updated.filter { $0.isDemo }
+        books = realBooks + demoBooks
+        saveBooks()
+    }
+
+    func loadCoverIfNeeded(for book: MangaBook) async {
+        guard !book.isDemo, book.sourceType != .local else { return }
+        if let existing = book.coverImagePath, FileManager.default.fileExists(atPath: existing) {
+            return
+        }
+        let src = source(for: book.sourceID)
+        guard let savedPath = await CoverThumbnailLoader.shared.fetchCoverIfNeeded(for: book, source: src) else {
+            return
+        }
+        if let idx = books.firstIndex(where: { $0.id == book.id }) {
+            books[idx].coverImagePath = savedPath
+            saveBooks()
+        }
     }
 
     func removeSource(_ source: MangaSource) {
+        if isScanning { cancelScan() }
         sources.removeAll { $0.id == source.id }
         KeychainHelper.deleteCredentials(for: source.id)
         saveSources()
@@ -297,9 +467,9 @@ final class BookshelfStore: ObservableObject {
                     localRelativePath: "Books/\(destFileName)"
                 )
                 let session = ChapterPageSession(chapter: tempChapter, source: nil)
-                if let count = try? await session.prepare() {
+                if let count = (try? await session.prepare()) {
                     pageCount = count
-                    if let firstImg = try? await session.loadPage(at: 0),
+                    if let firstImg = (try? await session.loadPage(at: 0)),
                        let data = firstImg.jpegData(compressionQuality: 0.78) {
                         let coverURL = LocalArchiveService.localBooksDirectory.appendingPathComponent("\(tempChapter.id.uuidString)_cover.jpg")
                         try? data.write(to: coverURL, options: .atomic)
@@ -366,7 +536,7 @@ final class BookshelfStore: ObservableObject {
             title: title,
             author: source.name,
             summary: format.supportsRemoteRangeStreaming
-                ? "来自「\(source.name)」，支持 HTTP Range 免解压流式秒开阅读。"
+                ? "来自「\(source.name)」，支持 HTTP Range 分段阅读。"
                 : "来自「\(source.name)」，点击详情页可离线缓存后阅读。",
             tags: [source.type.displayName, format.label],
             format: format,
@@ -530,6 +700,11 @@ final class BookshelfStore: ObservableObject {
     // MARK: - Reading Progress & Metadata Sync
 
     func updateProgress(bookID: UUID, chapterID: UUID, pageIndex: Int, totalPages: Int, coverImage: UIImage? = nil) {
+        if let reading = activeReading, reading.book.id == bookID,
+           reading.chapter.format == .pdf, reading.source != nil, coverImage != nil || pageIndex > 0,
+           !books.contains(where: { $0.id == bookID }) {
+            books.insert(reading.book, at: 0)
+        }
         guard let bIdx = books.firstIndex(where: { $0.id == bookID }) else { return }
         guard let cIdx = books[bIdx].chapters.firstIndex(where: { $0.id == chapterID }) else { return }
 
@@ -652,23 +827,25 @@ final class BookshelfStore: ObservableObject {
     func clearPageCache() {
         PageMemoryCache.shared.removeAll()
         MangaEnhancerEngine.shared.clearCache()
-        let dir = LocalArchiveService.pageCacheDirectory
-        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-            for f in files { try? FileManager.default.removeItem(at: f) }
+        for dir in [LocalArchiveService.pageCacheDirectory, LocalArchiveService.archiveStreamCacheDirectory] {
+            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for f in files { try? FileManager.default.removeItem(at: f) }
+            }
         }
-        showToast("已清理阅读页面与 AI 增强缓存")
+        showToast("已清理阅读页面、流式归档与 AI 增强缓存")
     }
 
     func pageCacheSizeFormatted() -> String {
-        let dir = LocalArchiveService.pageCacheDirectory
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return "0 MB"
-        }
         var total: Int64 = 0
-        for case let url as URL in enumerator {
-            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) {
-                total += Int64(size)
+        for dir in [LocalArchiveService.pageCacheDirectory, LocalArchiveService.archiveStreamCacheDirectory] {
+            guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+                continue
+            }
+            for case let url as URL in enumerator {
+                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) {
+                    total += Int64(size)
+                }
             }
         }
         return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)

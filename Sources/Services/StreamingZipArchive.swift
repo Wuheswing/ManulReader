@@ -38,6 +38,7 @@ actor HTTPRangeByteSource: RandomAccessByteSource {
     private let resolveEndpoint: @Sendable (Bool) async throws -> ResolvedRangeEndpoint
     private let client: RangeHTTPClient
     private var cachedLength: Int64?
+    private var fallbackFile: Data?
 
     init(
         client: RangeHTTPClient = .shared,
@@ -70,18 +71,23 @@ actor HTTPRangeByteSource: RandomAccessByteSource {
 
     func readBytes(offset: Int64, length: Int) async throws -> Data {
         guard length > 0 else { return Data() }
+        if let fallbackFile, offset >= 0, offset <= Int64(fallbackFile.count), length <= fallbackFile.count - Int(offset),
+           let slice = fallbackFile.safeSlice(offset: Int(offset), length: length) { return slice }
         let endpoint = try await resolveEndpoint(false)
+        let result: (bytes: Data, wholeFile: Data?)
         do {
-            return try await client.fetchRange(endpoint: endpoint, offset: offset, length: length)
+            result = try await client.fetchRange(endpoint: endpoint, offset: offset, length: length)
         } catch let err as ProviderError {
             switch err {
             case .unauthorized, .httpError(410, _), .httpError(403, _):
                 let refreshed = try await resolveEndpoint(true)
-                return try await client.fetchRange(endpoint: refreshed, offset: offset, length: length)
+                result = try await client.fetchRange(endpoint: refreshed, offset: offset, length: length)
             default:
                 throw err
             }
         }
+        if let file = result.wholeFile { fallbackFile = file }
+        return result.bytes
     }
 }
 

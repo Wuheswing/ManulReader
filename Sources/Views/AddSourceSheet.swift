@@ -28,6 +28,9 @@ struct AddSourceSheet: View {
     @State private var didPrefill = false
     @State private var isTesting = false
     @State private var isAuthorizing = false
+    @State private var autoScanOnSave = true
+    @State private var showFolderPicker = false
+    @State private var pickerPreviewSource: MangaSource?
     @State private var statusFeedback: String?
     @State private var statusIsError = false
 
@@ -78,6 +81,17 @@ struct AddSourceSheet: View {
                 }
 
                 Section {
+                    Toggle("保存后自动扫描网盘漫画入书房", isOn: $autoScanOnSave)
+
+                    if selectedType == .baiduNetdisk || selectedType == .webdav {
+                        Button {
+                            openRemoteFolderPicker()
+                        } label: {
+                            Label("浏览网盘选择起始漫画目录", systemImage: "folder.badge.gearshape")
+                        }
+                        .disabled(!canSave)
+                    }
+
                     Button {
                         Task { await runConnectionTest() }
                     } label: {
@@ -96,6 +110,25 @@ struct AddSourceSheet: View {
             .navigationTitle(editingSource == nil ? "添加数据源" : "编辑数据源")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { prefillIfNeeded() }
+            .sheet(isPresented: $showFolderPicker) {
+                if let preview = pickerPreviewSource {
+                    RemoteFolderPickerSheet(
+                        source: preview,
+                        password: password,
+                        baiduAccessToken: baiduAccessToken,
+                        baiduRefreshToken: baiduRefreshToken,
+                        baiduAppSecret: baiduAppSecret
+                    ) { chosenPath in
+                        if selectedType == .baiduNetdisk {
+                            baiduRootPath = chosenPath
+                        } else {
+                            rootPath = chosenPath
+                        }
+                        statusFeedback = "已选定起始目录：\(chosenPath)"
+                        statusIsError = false
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -143,7 +176,7 @@ struct AddSourceSheet: View {
                 } header: {
                     Text("百度网盘 xpan Token 凭据")
                 } footer: {
-                    Text("支持直接填入百度开放平台 Access Token，所有凭据加密保存在系统 Keychain 中，翻页时自动通过 HTTP Range 免解压读取网盘 CBZ/ZIP 漫画。")
+                    Text("支持直接填入百度开放平台 Access Token，所有凭据加密保存在系统 Keychain 中，翻页时自动通过 HTTP Range 分段读取网盘 PDF、CBZ、ZIP 漫画。")
                 }
             } else {
                 Section {
@@ -365,6 +398,11 @@ struct AddSourceSheet: View {
         }
     }
 
+    private func openRemoteFolderPicker() {
+        pickerPreviewSource = buildTemporarySource(id: editingSource?.id ?? UUID())
+        showFolderPicker = true
+    }
+
     private func saveSource() {
         let srcID = editingSource?.id ?? UUID()
         let src = buildTemporarySource(id: srcID)
@@ -373,8 +411,119 @@ struct AddSourceSheet: View {
             password: password,
             baiduAccessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
             baiduRefreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
-            baiduAppSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            baiduAppSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines),
+            autoScan: autoScanOnSave
         )
         dismiss()
+    }
+}
+
+// MARK: - Remote Folder Picker Sheet
+
+struct RemoteFolderPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let source: MangaSource
+    let password: String
+    let baiduAccessToken: String
+    let baiduRefreshToken: String
+    let baiduAppSecret: String
+    let onSelect: (String) -> Void
+
+    @State private var currentPath: String = "/"
+    @State private var pathHistory: [String] = []
+    @State private var folders: [RemoteEntry] = []
+    @State private var isLoading = false
+    @State private var errorMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        onSelect(currentPath)
+                        dismiss()
+                    } label: {
+                        Label("选定此目录：\(currentPath)", systemImage: "checkmark.circle.fill")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color(hex: "#C9553E"))
+                    }
+                }
+
+                if !pathHistory.isEmpty {
+                    Section {
+                        Button {
+                            currentPath = pathHistory.removeLast()
+                            Task { await loadFolders() }
+                        } label: {
+                            Label("返回上一级", systemImage: "arrow.up.left")
+                        }
+                    }
+                }
+
+                Section("子目录") {
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在加载目录...")
+                        }
+                    } else if let errorMsg {
+                        Text(errorMsg).foregroundStyle(.red).font(.caption)
+                    } else if folders.isEmpty {
+                        Text("当前目录下没有子文件夹").foregroundStyle(.secondary).font(.subheadline)
+                    } else {
+                        ForEach(folders) { item in
+                            Button {
+                                pathHistory.append(currentPath)
+                                currentPath = item.path
+                                Task { await loadFolders() }
+                            } label: {
+                                Label(item.name, systemImage: "folder.fill")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择漫画起始目录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task {
+                currentPath = source.rootPath.isEmpty ? "/" : source.rootPath
+                await loadFolders()
+            }
+        }
+    }
+
+    private func loadFolders() async {
+        isLoading = true
+        errorMsg = nil
+        defer { isLoading = false }
+
+        let tempID = UUID()
+        var tempSource = source
+        tempSource.id = tempID
+        defer { KeychainHelper.deleteCredentials(for: tempID) }
+
+        do {
+            let entries: [RemoteEntry]
+            if source.type == .baiduNetdisk {
+                KeychainHelper.saveBaiduCredentials(
+                    accessToken: baiduAccessToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    refreshToken: baiduRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    appSecret: baiduAppSecret.trimmingCharacters(in: .whitespacesAndNewlines),
+                    sourceID: tempID
+                )
+                entries = try await BaiduNetdiskClient(source: tempSource).listDirectory(at: currentPath)
+            } else {
+                entries = try await WebDAVClient(source: tempSource, password: password).listDirectory(at: currentPath)
+            }
+            folders = entries.filter(\.isDirectory)
+        } catch {
+            errorMsg = error.localizedDescription
+        }
     }
 }

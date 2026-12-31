@@ -153,6 +153,66 @@ final class BaiduNetdiskClient: MangaSourceProvider, @unchecked Sendable {
         }
     }
 
+    /// Fast recursive scan using Baidu `xpan/multimedia?method=listall` (1,000 items/request, unlimited depth).
+    func listAllRecursiveEntries(
+        in rootPath: String,
+        onProgress: (@Sendable (String, Int) async -> Void)? = nil
+    ) async throws -> [RemoteEntry] {
+        let dir = normalizePath(rootPath)
+        var collected: [RemoteEntry] = []
+        var cursor = 0
+        let limit = 1000
+        var page = 0
+
+        while true {
+            try Task.checkCancellation()
+            page += 1
+            await onProgress?("正在极速扫描百度网盘（第 \(page) 页，已遍历 \(collected.count) 个文件）...", collected.count)
+
+            let token = try await ensureValidAccessToken()
+            var components = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
+            components.queryItems = [
+                URLQueryItem(name: "method", value: "listall"),
+                URLQueryItem(name: "path", value: dir),
+                URLQueryItem(name: "recursion", value: "1"),
+                URLQueryItem(name: "start", value: "\(cursor)"),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "web", value: "1"),
+                URLQueryItem(name: "access_token", value: token)
+            ]
+
+            let data = try await performAuthorizedGET(url: components.url!)
+            let decoded = try JSONDecoder().decode(BaiduListAllResponse.self, from: data)
+            if decoded.errno != 0 {
+                throw mapBaiduError(errno: decoded.errno, errmsg: decoded.errmsg)
+            }
+
+            let batch = decoded.list ?? []
+            for entry in batch where entry.isdir == 0 {
+                collected.append(RemoteEntry(
+                    sourceID: source.id,
+                    name: entry.serverFilename,
+                    path: entry.path,
+                    isDirectory: false,
+                    size: entry.size,
+                    modifiedAt: Date(timeIntervalSince1970: TimeInterval(entry.serverMtime)),
+                    fsId: entry.fsId,
+                    mimeType: nil
+                ))
+            }
+
+            let hasMore = (decoded.hasMore ?? 0) == 1
+            let nextCursor = decoded.cursor ?? (cursor + batch.count)
+            if !hasMore || batch.isEmpty || nextCursor <= cursor {
+                break
+            }
+            cursor = nextCursor
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        return collected
+    }
+
     // MARK: - Streaming Range Endpoint Resolution
 
     func resolveStreamEndpoint(
@@ -194,8 +254,7 @@ final class BaiduNetdiskClient: MangaSourceProvider, @unchecked Sendable {
         return ResolvedRangeEndpoint(
             url: streamURL,
             headers: [
-                "User-Agent": Self.streamUserAgent,
-                "Referer": "https://pan.baidu.com/"
+                "User-Agent": Self.streamUserAgent
             ],
             knownTotalLength: knownSize
         )
@@ -246,7 +305,7 @@ final class BaiduNetdiskClient: MangaSourceProvider, @unchecked Sendable {
         guard !unique.isEmpty else { return }
         for start in stride(from: 0, to: unique.count, by: 80) {
             let slice = Array(unique[start..<min(start + 80, unique.count)])
-            if let metas = try? await fetchFileMetas(fsIds: slice) {
+            if let metas = (try? await fetchFileMetas(fsIds: slice)) {
                 for meta in metas {
                     if let dlink = meta.dlink, !dlink.isEmpty {
                         await BaiduDlinkCache.shared.set(sourceID: source.id, fsId: meta.fsId, dlink: dlink)
@@ -320,7 +379,7 @@ final class BaiduNetdiskClient: MangaSourceProvider, @unchecked Sendable {
 
             // Auto-refresh expired token
             if allowRefreshRetry && (errno == 111 || errno == -6) {
-                if let newToken = try? await refreshAccessToken() {
+                if let newToken = (try? await refreshAccessToken()) {
                     if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                         comps.queryItems = (comps.queryItems ?? []).map { item in
                             item.name == "access_token"
@@ -498,6 +557,19 @@ private struct BaiduFileListResponse: Decodable {
     let errno: Int
     let errmsg: String?
     let list: [BaiduFileEntry]?
+}
+
+private struct BaiduListAllResponse: Decodable {
+    let errno: Int
+    let errmsg: String?
+    let hasMore: Int?
+    let cursor: Int?
+    let list: [BaiduFileEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case errno, errmsg, cursor, list
+        case hasMore = "has_more"
+    }
 }
 
 private struct BaiduFileEntry: Decodable {

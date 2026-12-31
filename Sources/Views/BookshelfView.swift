@@ -70,8 +70,16 @@ struct BookshelfView: View {
 
                 filterBar
 
+                let visibleSources = store.pdfSources.filter { src in
+                    selectedFilter == .all || (selectedFilter == .baidu && src.type == .baiduNetdisk)
+                        || (selectedFilter == .remote && src.type == .webdav)
+                }
+                if !visibleSources.isEmpty {
+                    CloudPDFSection(sources: visibleSources, search: searchText)
+                }
+
                 if filteredBooks.isEmpty {
-                    emptyShelfState
+                    if visibleSources.isEmpty { emptyShelfState }
                 } else if store.settings.bookshelfLayout == .physicalSpines {
                     physicalBookshelfSection
                 } else {
@@ -83,6 +91,7 @@ struct BookshelfView: View {
         }
         .background(palette.background.ignoresSafeArea())
         .navigationTitle("书房")
+        .refreshable { if !store.isScanning { await store.scanAllSources() } }
         .searchable(text: $searchText, prompt: "搜索漫画标题、作者或标签")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

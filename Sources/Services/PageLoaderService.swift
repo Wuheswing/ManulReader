@@ -26,14 +26,17 @@ final class PageMemoryCache: @unchecked Sendable {
 }
 
 /// Active reading session for a single `MangaChapter`.
-/// Streams pages lazily over HTTP Range (Baidu Netdisk / WebDAV / OPDS) or from local files/PDF/RAR.
+/// Streams pages lazily over HTTP Range (Baidu Netdisk / WebDAV / OPDS) for CBZ/ZIP/EPUB/Image Folders,
+/// with automatic progressive disk-buffer fallback for RAR/CBR/PDF and non-Range servers.
 actor ChapterPageSession {
     let chapter: MangaChapter
     private let source: MangaSource?
 
+    private var remotePDF: StreamingPDF?
     private var zipArchive: StreamingZipArchive?
     private var zipEntries: [ZipEntry] = []
     private var rarEntryNames: [String] = []
+    private var resolvedImageRefs: [RemoteImageRef] = []
     private var localImageURLs: [URL] = []
     private var resolvedLocalURL: URL?
     private var securityLease: SecurityScopedLease?
@@ -49,7 +52,7 @@ actor ChapterPageSession {
         self.source = source
     }
 
-    func prepare() async throws -> Int {
+    func prepare(onStatus: (@Sendable (String) async -> Void)? = nil) async throws -> Int {
         if isInitialized {
             return totalPagesCached
         }
@@ -100,24 +103,40 @@ actor ChapterPageSession {
             let client = BaiduNetdiskClient(source: source)
             self.baiduClient = client
             if chapter.format == .imageFolder {
-                let refs = chapter.imageRefs
-                let ids = refs.compactMap(\.fsId)
+                await onStatus?("正在加载百度网盘图集列表...")
+                if chapter.imageRefs.isEmpty {
+                    let entries = try await client.listDirectory(at: chapter.remotePath)
+                    let imgs = entries.filter { $0.isImageFile }
+                    resolvedImageRefs = imgs.map {
+                        RemoteImageRef(name: $0.name, path: $0.path, size: $0.size, fsId: $0.fsId, downloadURL: $0.downloadURL)
+                    }
+                } else {
+                    resolvedImageRefs = chapter.imageRefs
+                }
+                guard !resolvedImageRefs.isEmpty else {
+                    throw ProviderError.fileNotFound("该图集目录中未找到图片文件")
+                }
+                let ids = resolvedImageRefs.compactMap(\.fsId)
                 Task { await client.prefetchDlinks(fsIds: ids) }
-                totalPagesCached = refs.count
-            } else if chapter.format.supportsRemoteRangeStreaming {
-                let byteSource = client.makeRangeByteSource(
-                    fsId: chapter.remoteFsId,
-                    path: chapter.remotePath,
-                    knownSize: chapter.fileSize
-                )
-                let archive = StreamingZipArchive(source: byteSource)
-                let entries = try await archive.imageEntries()
-                self.zipArchive = archive
-                self.zipEntries = entries
-                totalPagesCached = entries.count
+                totalPagesCached = resolvedImageRefs.count
             } else {
-                throw ProviderError.unsupportedArchive(
-                    "网盘内的 \(chapter.format.label) 文件受格式限制暂不支持免解压随机跳页，请先点击「离线缓存整话」后再阅读。"
+                try await prepareRemoteArchive(
+                    rangeByteSource: {
+                        client.makeRangeByteSource(
+                            fsId: self.chapter.remoteFsId,
+                            path: self.chapter.remotePath,
+                            knownSize: self.chapter.fileSize
+                        )
+                    },
+                    resolveEndpoint: { forceRefresh in
+                        try await client.resolveStreamEndpoint(
+                            fsId: self.chapter.remoteFsId,
+                            path: self.chapter.remotePath,
+                            knownSize: self.chapter.fileSize > 0 ? self.chapter.fileSize : nil,
+                            forceRefresh: forceRefresh
+                        )
+                    },
+                    onStatus: onStatus
                 )
             }
 
@@ -126,17 +145,39 @@ actor ChapterPageSession {
             let client = WebDAVClient(source: source, password: pwd)
             self.webdavClient = client
             if chapter.format == .imageFolder {
-                totalPagesCached = chapter.imageRefs.count
-            } else if chapter.format.supportsRemoteRangeStreaming {
-                let byteSource = try client.makeRangeByteSource(path: chapter.remotePath, knownSize: chapter.fileSize)
-                let archive = StreamingZipArchive(source: byteSource)
-                let entries = try await archive.imageEntries()
-                self.zipArchive = archive
-                self.zipEntries = entries
-                totalPagesCached = entries.count
+                await onStatus?("正在加载 WebDAV 图集列表...")
+                if chapter.imageRefs.isEmpty {
+                    let entries = try await client.listDirectory(at: chapter.remotePath)
+                    let imgs = entries.filter { $0.isImageFile }
+                    resolvedImageRefs = imgs.map {
+                        RemoteImageRef(name: $0.name, path: $0.path, size: $0.size, fsId: $0.fsId, downloadURL: $0.downloadURL)
+                    }
+                } else {
+                    resolvedImageRefs = chapter.imageRefs
+                }
+                guard !resolvedImageRefs.isEmpty else {
+                    throw ProviderError.fileNotFound("该 WebDAV 目录中未找到图片文件")
+                }
+                totalPagesCached = resolvedImageRefs.count
             } else {
-                throw ProviderError.unsupportedArchive(
-                    "WebDAV 内的 \(chapter.format.label) 需先离线下载到本地后再解析。"
+                let webdavByteSource = try client.makeRangeByteSource(path: chapter.remotePath, knownSize: chapter.fileSize)
+                let fileURL = try client.buildURL(for: client.normalizePath(chapter.remotePath), isDirectory: false)
+                let cred: HTTPAuthCredential? = (source.username.isEmpty && pwd.isEmpty)
+                    ? nil
+                    : HTTPAuthCredential(username: source.username, password: pwd)
+                var headers: [String: String] = ["User-Agent": "ManulReader-iOS/1.0"]
+                if let cred, let data = "\(cred.username):\(cred.password)".data(using: .utf8) {
+                    headers["Authorization"] = "Basic \(data.base64EncodedString())"
+                }
+                let capturedHeaders = headers
+                let knownLen: Int64? = chapter.fileSize > 0 ? chapter.fileSize : nil
+
+                try await prepareRemoteArchive(
+                    rangeByteSource: { webdavByteSource },
+                    resolveEndpoint: { _ in
+                        ResolvedRangeEndpoint(url: fileURL, headers: capturedHeaders, knownTotalLength: knownLen, credential: cred)
+                    },
+                    onStatus: onStatus
                 )
             }
 
@@ -144,19 +185,21 @@ actor ChapterPageSession {
             let pwd = KeychainHelper.password(for: source.id)
             let client = OPDSClient(source: source, password: pwd)
             self.opdsClient = client
-            guard let dl = chapter.remoteDownloadURL ?? (chapter.remotePath.hasPrefix("http") ? chapter.remotePath : nil) else {
+            guard let dl = chapter.remoteDownloadURL ?? (chapter.remotePath.hasPrefix("http") ? chapter.remotePath : nil),
+                  let dlURL = URL(string: dl) else {
                 throw ProviderError.invalidURL("OPDS 条目缺少直链")
             }
-            if chapter.format.supportsRemoteRangeStreaming {
-                let byteSource = try client.makeRangeByteSource(downloadURLString: dl, knownSize: chapter.fileSize)
-                let archive = StreamingZipArchive(source: byteSource)
-                let entries = try await archive.imageEntries()
-                self.zipArchive = archive
-                self.zipEntries = entries
-                totalPagesCached = entries.count
-            } else {
-                throw ProviderError.unsupportedArchive("OPDS 内的 \(chapter.format.label) 请先离线缓存后阅读。")
-            }
+            let opdsByteSource = try client.makeRangeByteSource(downloadURLString: dl, knownSize: chapter.fileSize)
+            let cred = client.credential
+            let knownLen: Int64? = chapter.fileSize > 0 ? chapter.fileSize : nil
+
+            try await prepareRemoteArchive(
+                rangeByteSource: { opdsByteSource },
+                resolveEndpoint: { _ in
+                    ResolvedRangeEndpoint(url: dlURL, headers: ["User-Agent": "ManulReader-iOS/1.0"], knownTotalLength: knownLen, credential: cred)
+                },
+                onStatus: onStatus
+            )
 
         case .local:
             break
@@ -164,6 +207,108 @@ actor ChapterPageSession {
 
         isInitialized = true
         return totalPagesCached
+    }
+
+    private func prepareRemoteArchive(
+        rangeByteSource: () -> HTTPRangeByteSource,
+        resolveEndpoint: @escaping @Sendable (Bool) async throws -> ResolvedRangeEndpoint,
+        onStatus: (@Sendable (String) async -> Void)?
+    ) async throws {
+        // Reuse already-buffered local archive cache immediately
+        let cachedURL = streamCachedArchiveURL()
+        if FileManager.default.fileExists(atPath: cachedURL.path),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: cachedURL.path),
+           ((attrs[.size] as? NSNumber)?.int64Value ?? 0) > 128 {
+            await onStatus?("已命中本地流式归档缓存，正在打开...")
+            do {
+                try await prepareLocal(url: cachedURL)
+                resolvedLocalURL = cachedURL
+                return
+            } catch {
+                // An interrupted or invalid cache must not permanently break Retry.
+                try? FileManager.default.removeItem(at: cachedURL)
+            }
+        }
+
+        // PDF and ZIP containers require different random access parsers.
+        if chapter.format == .pdf {
+            await onStatus?("正在分段读取 PDF…")
+            do {
+                let source = rangeByteSource()
+                let length = try await source.totalLength
+                let pdf = StreamingPDF(source: source, length: length)
+                let count = try await pdf.pageCount()
+                guard count > 0 else { throw ProviderError.parsingFailed("PDF 没有可读页面") }
+                remotePDF = pdf
+                totalPagesCached = count
+                return
+            } catch ProviderError.rangeNotSupported(_) {
+                await onStatus?("网盘不支持分段读取，正在缓存完整 PDF…")
+            }
+        } else if chapter.format.supportsRemoteRangeStreaming {
+            await onStatus?("正在通过 HTTP Range 免解压读取目录索引...")
+            do {
+                let archive = StreamingZipArchive(source: rangeByteSource())
+                let entries = try await archive.imageEntries()
+                self.zipArchive = archive
+                self.zipEntries = entries
+                self.totalPagesCached = entries.count
+                return
+            } catch {
+                // Fall back gracefully to disk-buffered download if Range is blocked or archive tail is unusual
+                await onStatus?("Range 免解压受阻（\(error.localizedDescription)），正在切换流式缓存加载...")
+            }
+        }
+
+        // Progressive disk-buffered path for RAR / CBR / PDF and non-Range ZIP fallbacks
+        let localArchive = try await streamDownloadRemoteArchiveToCache(
+            destinationURL: cachedURL,
+            resolveEndpoint: resolveEndpoint,
+            onStatus: onStatus
+        )
+        resolvedLocalURL = localArchive
+        try await prepareLocal(url: localArchive)
+    }
+
+    private func streamDownloadRemoteArchiveToCache(
+        destinationURL: URL,
+        resolveEndpoint: @escaping @Sendable (Bool) async throws -> ResolvedRangeEndpoint,
+        onStatus: (@Sendable (String) async -> Void)?
+    ) async throws -> URL {
+        let formatLabel = chapter.format.label
+        await onStatus?("正在流式缓存 \(formatLabel) 归档以解析页面...")
+
+        let endpoint = try await resolveEndpoint(false)
+        do {
+            try await RangeHTTPClient.shared.downloadToFile(endpoint: endpoint, destinationURL: destinationURL) { done, total in
+                let doneMB = String(format: "%.1f", Double(done) / 1_048_576.0)
+                if total > 0 {
+                    let pct = min(100, Int((Double(done) / Double(total)) * 100.0))
+                    let totalMB = String(format: "%.1f", Double(total) / 1_048_576.0)
+                    await onStatus?("正在流式缓冲 \(formatLabel) 章节 \(pct)% (\(doneMB) MB / \(totalMB) MB)...")
+                } else {
+                    await onStatus?("正在流式缓冲 \(formatLabel) 章节（已下载 \(doneMB) MB）...")
+                }
+            }
+        } catch let err as ProviderError {
+            switch err {
+            case .unauthorized, .httpError(410, _), .httpError(403, _):
+                let refreshed = try await resolveEndpoint(true)
+                try await RangeHTTPClient.shared.downloadToFile(endpoint: refreshed, destinationURL: destinationURL) { done, total in
+                    let doneMB = String(format: "%.1f", Double(done) / 1_048_576.0)
+                    if total > 0 {
+                        let pct = min(100, Int((Double(done) / Double(total)) * 100.0))
+                        let totalMB = String(format: "%.1f", Double(total) / 1_048_576.0)
+                        await onStatus?("正在流式缓冲 \(formatLabel) 章节 \(pct)% (\(doneMB) MB / \(totalMB) MB)...")
+                    } else {
+                        await onStatus?("正在流式缓冲 \(formatLabel) 章节（已下载 \(doneMB) MB）...")
+                    }
+                }
+            default:
+                throw err
+            }
+        }
+        return destinationURL
     }
 
     func pageCount() -> Int {
@@ -187,7 +332,7 @@ actor ChapterPageSession {
         let diskFile = diskCacheURL(forKey: cacheKey)
         if chapter.sourceType != .local && chapter.format != .demo,
            let cachedData = try? Data(contentsOf: diskFile),
-           let diskImg = UIImage(data: cachedData)?.normalizedUpImage() {
+           let diskImg = LocalArchiveService.decodeNormalizedImage(from: cachedData) {
             PageMemoryCache.shared.insert(diskImg, forKey: cacheKey)
             return diskImg
         }
@@ -197,10 +342,12 @@ actor ChapterPageSession {
 
         if !localImageURLs.isEmpty {
             let data = try Data(contentsOf: localImageURLs[index])
-            guard let img = UIImage(data: data)?.normalizedUpImage() else {
+            guard let img = LocalArchiveService.decodeNormalizedImage(from: data) else {
                 throw ProviderError.parsingFailed("无法解码图片：\(localImageURLs[index].lastPathComponent)")
             }
             image = img
+        } else if let remotePDF {
+            image = UIImage(cgImage: try await remotePDF.render(index))
         } else if chapter.format == .pdf, let url = resolvedLocalURL {
             guard let img = LocalArchiveService.renderPDFPage(at: url, index: index)?.normalizedUpImage() else {
                 throw ProviderError.parsingFailed("PDF 第 \(index + 1) 页渲染失败")
@@ -209,19 +356,19 @@ actor ChapterPageSession {
         } else if (chapter.format == .cbr || chapter.format == .rar), let url = resolvedLocalURL {
             let name = rarEntryNames[index]
             let data = try LocalArchiveService.extractRARImage(at: url, entryName: name)
-            guard let img = UIImage(data: data)?.normalizedUpImage() else {
+            guard let img = LocalArchiveService.decodeNormalizedImage(from: data) else {
                 throw ProviderError.parsingFailed("RAR 页面解码失败：\(name)")
             }
             image = img
         } else if let zipArchive, index < zipEntries.count {
             let data = try await zipArchive.extractEntry(zipEntries[index])
-            guard let img = UIImage(data: data)?.normalizedUpImage() else {
+            guard let img = LocalArchiveService.decodeNormalizedImage(from: data) else {
                 throw ProviderError.parsingFailed("压缩包页面解码失败：\(zipEntries[index].fileName)")
             }
             rawBytesToCache = data
             image = img
-        } else if chapter.format == .imageFolder && index < chapter.imageRefs.count {
-            let ref = chapter.imageRefs[index]
+        } else if chapter.format == .imageFolder && index < resolvedImageRefs.count {
+            let ref = resolvedImageRefs[index]
             let data: Data
             if let baiduClient {
                 data = try await baiduClient.fetchImageBytes(fsId: ref.fsId, path: ref.path, size: ref.size)
@@ -230,7 +377,7 @@ actor ChapterPageSession {
             } else {
                 throw ProviderError.fileNotFound("未配置图集读取通道")
             }
-            guard let img = UIImage(data: data)?.normalizedUpImage() else {
+            guard let img = LocalArchiveService.decodeNormalizedImage(from: data) else {
                 throw ProviderError.parsingFailed("网络图片解码失败：\(ref.name)")
             }
             rawBytesToCache = data
@@ -247,9 +394,9 @@ actor ChapterPageSession {
     }
 
     func prefetch(around currentIndex: Int, ahead: Int) {
-        let end = min(totalPagesCached - 1, currentIndex + max(1, ahead))
-        guard currentIndex <= end else { return }
-        for idx in (currentIndex + 1)...end {
+        guard currentIndex >= 0, currentIndex < totalPagesCached - 1, ahead > 0 else { return }
+        let count = min(totalPagesCached - currentIndex - 1, min(ahead, chapter.format == .pdf ? 1 : 8))
+        for idx in (currentIndex + 1)..<(currentIndex + 1 + count) {
             let key = "\(chapter.id.uuidString)_p\(idx)"
             if PageMemoryCache.shared.image(forKey: key) != nil { continue }
             Task {
@@ -271,9 +418,10 @@ actor ChapterPageSession {
             let fileURL = targetDir.appendingPathComponent(String(format: "%04d.jpg", idx + 1))
             if !FileManager.default.fileExists(atPath: fileURL.path) {
                 let img = try await loadPage(at: idx)
-                if let data = img.jpegData(compressionQuality: 0.90) {
-                    try data.write(to: fileURL, options: .atomic)
+                guard let data = img.jpegData(compressionQuality: 0.90) else {
+                    throw ProviderError.parsingFailed("无法编码离线页面")
                 }
+                try data.write(to: fileURL, options: .atomic)
             }
             await onProgress(idx + 1, total)
         }
@@ -345,6 +493,11 @@ actor ChapterPageSession {
 
     private func offlineChapterDirectory(for id: UUID) -> URL? {
         LocalArchiveService.localBooksDirectory.appendingPathComponent("offline_\(id.uuidString)", isDirectory: true)
+    }
+
+    private func streamCachedArchiveURL() -> URL {
+        let ext = chapter.format.rawValue
+        return LocalArchiveService.archiveStreamCacheDirectory.appendingPathComponent("arc_\(chapter.id.uuidString).\(ext)")
     }
 
     private func diskCacheURL(forKey key: String) -> URL {

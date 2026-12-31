@@ -18,7 +18,7 @@ struct SourcesView: View {
                         Label("推荐优先接入百度网盘", systemImage: "cloud.fill")
                             .font(.headline)
                             .foregroundStyle(palette.accent)
-                        Text("填入 Access Token 或拉起百度 OAuth 授权，即可直接浏览网盘目录并「免解压流式秒开」几十 GB 的 CBZ/ZIP 漫画压缩包与图片目录。")
+                        Text("填入 Access Token 或拉起百度 OAuth 授权，即可直接浏览网盘目录，书房会自动查找起始目录及子目录中的 PDF，支持分段阅读 PDF、CBZ、ZIP。")
                             .font(.subheadline)
                             .foregroundStyle(palette.secondaryText)
                         HStack(spacing: 12) {
@@ -46,6 +46,30 @@ struct SourcesView: View {
                     .padding(.vertical, 8)
                 }
             } else {
+                if store.isScanning {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(store.scanStatusMessage.isEmpty ? "正在自动扫描网盘漫画..." : store.scanStatusMessage)
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            Button("停止") { store.cancelScan() }
+                                .font(.caption)
+                        }
+                    }
+                } else {
+                    Section {
+                        Button {
+                            Task { await store.scanAllSources() }
+                        } label: {
+                            Label("一键自动扫描全部网盘与书库漫画入书房", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                        }
+                    }
+                }
+
                 Section("已连接数据源") {
                     ForEach(store.sources) { src in
                         NavigationLink {
@@ -66,8 +90,28 @@ struct SourcesView: View {
                                         .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
                                 }
+
+                                Spacer()
+
+                                Button {
+                                    Task { await store.scanSource(src) }
+                                } label: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.body)
+                                        .foregroundStyle(palette.accent)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(store.isScanning)
                             }
                             .padding(.vertical, 4)
+                        }
+                        .swipeActions(edge: .leading) {
+                            Button {
+                                Task { await store.scanSource(src) }
+                            } label: {
+                                Label("自动扫描", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .tint(palette.accent)
                         }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {

@@ -37,6 +37,31 @@ struct CloudBrowserView: View {
 
     var body: some View {
         List {
+            Section {
+                Button {
+                    Task { await store.scanSource(source, overrideRootPath: currentPath) }
+                } label: {
+                    HStack(spacing: 10) {
+                        if store.isScanning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(palette.accent)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动扫描此目录及子目录全部漫画入书房")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                            Text("自动识别压缩包与图片章节目录，并聚合为系列")
+                                .font(.caption2)
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                    }
+                }
+                .disabled(store.isScanning)
+            }
+
             if !imageEntries.isEmpty {
                 Section {
                     HStack(spacing: 12) {
@@ -131,6 +156,17 @@ struct CloudBrowserView: View {
         .scrollContentBackground(.hidden)
         .background(palette.background.ignoresSafeArea())
         .navigationTitle(currentFolderName)
+        .toolbar {
+            if source.type == .baiduNetdisk || source.type == .webdav {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("设为漫画目录") {
+                        guard var updated = store.source(for: source.id) else { return }
+                        updated.rootPath = currentPath
+                        store.upsertSource(updated)
+                    }
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await loadDirectory()
@@ -163,6 +199,13 @@ struct CloudBrowserView: View {
                     }
                 }
             }
+            .contextMenu {
+                Button {
+                    Task { await store.scanSource(source, overrideRootPath: item.path) }
+                } label: {
+                    Label("自动扫描此文件夹入书架", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
         } else if item.isArchiveFile {
             HStack(spacing: 12) {
                 Button {
@@ -183,7 +226,7 @@ struct CloudBrowserView: View {
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(palette.accent)
                                     if fmt.supportsRemoteRangeStreaming {
-                                        Text("免解压直读")
+                                        Text(fmt == .pdf ? "分段直读" : "免解压直读")
                                             .font(.caption2)
                                             .foregroundStyle(.green)
                                     }
@@ -214,7 +257,7 @@ struct CloudBrowserView: View {
                 Button {
                     store.openInstantStream(entry: item, source: source)
                 } label: {
-                    Label("免解压立即阅读", systemImage: "book.pages")
+                    Label("立即阅读", systemImage: "book.pages")
                 }
                 Button {
                     store.addRemoteArchiveToShelf(entry: item, source: source)

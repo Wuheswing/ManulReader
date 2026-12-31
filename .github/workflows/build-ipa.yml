@@ -47,6 +47,11 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Test PDF streaming and retry
+        run: |
+          swiftc -parse-as-library Sources/Models/MangaModels.swift Sources/Services/{ByteReader,RangeHTTPClient,StreamingZipArchive,StreamingPDF}.swift Tests/PDFSmoke.swift -o "$RUNNER_TEMP/pdf-smoke"
+          "$RUNNER_TEMP/pdf-smoke"
+
       - name: Install XcodeGen (prebuilt binary)
         run: |
           curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
@@ -55,43 +60,6 @@ jobs:
           chmod +x "$XG_BIN"
           echo "$(dirname "$XG_BIN")" >> "$GITHUB_PATH"
           "$XG_BIN" --version
-
-      - name: Inject optional GitHub Secrets into BundledDefaults.plist
-        env:
-          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
-          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
-          BAIDU_ACCESS_TOKEN: ${{ secrets.BAIDU_ACCESS_TOKEN }}
-          BAIDU_REFRESH_TOKEN: ${{ secrets.BAIDU_REFRESH_TOKEN }}
-          BAIDU_ROOT_PATH: ${{ secrets.BAIDU_ROOT_PATH }}
-          AI_TRANSLATE_API_KEY: ${{ secrets.AI_TRANSLATE_API_KEY }}
-          AI_TRANSLATE_BASE_URL: ${{ secrets.AI_TRANSLATE_BASE_URL }}
-          AI_TRANSLATE_MODEL: ${{ secrets.AI_TRANSLATE_MODEL }}
-        run: |
-          python3 - <<'PY'
-          import os, plistlib
-          path = "Resources/BundledDefaults.plist"
-          with open(path, "rb") as f:
-              data = plistlib.load(f)
-          mapping = {
-              "BaiduAppKey": "BAIDU_APP_KEY",
-              "BaiduAppSecret": "BAIDU_SECRET_KEY",
-              "BaiduAccessToken": "BAIDU_ACCESS_TOKEN",
-              "BaiduRefreshToken": "BAIDU_REFRESH_TOKEN",
-              "BaiduRootPath": "BAIDU_ROOT_PATH",
-              "AITranslateAPIKey": "AI_TRANSLATE_API_KEY",
-              "AITranslateBaseURL": "AI_TRANSLATE_BASE_URL",
-              "AITranslateModel": "AI_TRANSLATE_MODEL",
-          }
-          injected = []
-          for plist_key, env_key in mapping.items():
-              val = os.environ.get(env_key, "").strip()
-              if val:
-                  data[plist_key] = val
-                  injected.append(plist_key)
-          with open(path, "wb") as f:
-              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
-          print(f"Injected keys count: {len(injected)} ({', '.join(injected) if injected else 'none'})")
-          PY
 
       - name: Generate Xcode project
         run: |

@@ -8,6 +8,7 @@ struct ReaderContainerView: View {
 
     let context: ActiveReadingContext
 
+    @State private var currentChapter: MangaChapter
     @State private var session: ChapterPageSession?
     @State private var totalPages: Int = 0
     @State private var currentPageIndex: Int = 0
@@ -18,9 +19,12 @@ struct ReaderContainerView: View {
     @State private var primaryRawImage: UIImage?
     @State private var primaryDisplayImage: UIImage?
     @State private var secondaryDisplayImage: UIImage?
+    @State private var loadID = UUID()
+    @State private var webtoonErrors: [Int: String] = [:]
     @State private var webtoonImages: [Int: UIImage] = [:]
 
     @State private var isLoadingPage = true
+    @State private var loadingStatusText = "正在连接数据源..."
     @State private var loadError: String?
     @State private var showHUD = true
 
@@ -41,15 +45,38 @@ struct ReaderContainerView: View {
     @State private var aiStatusMessage: String?
     @StateObject private var systemTranslationCoordinator = SystemTranslationCoordinator()
 
+    init(context: ActiveReadingContext) {
+        self.context = context
+        self._currentChapter = State(initialValue: context.chapter)
+    }
+
+    private var liveChapters: [MangaChapter] {
+        store.books.first(where: { $0.id == context.book.id })?.chapters ?? context.book.chapters
+    }
+
+    private var currentChapterIndex: Int? {
+        liveChapters.firstIndex(where: { $0.id == currentChapter.id })
+    }
+
+    private var hasPrevChapter: Bool {
+        guard let idx = currentChapterIndex else { return false }
+        return idx > 0
+    }
+
+    private var hasNextChapter: Bool {
+        guard let idx = currentChapterIndex else { return false }
+        return idx + 1 < liveChapters.count
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             contentCanvas
 
-            // Mount iOS 18+ Translation host view isolated behind #available & #if canImport
+            // Lazy-mount iOS 18+ Translation host view only when offline translation is actively toggled on
             #if canImport(Translation)
-            if #available(iOS 18.0, *) {
+            if #available(iOS 18.0, *), isTranslationActive && store.settings.translationEngine == .systemOffline {
                 SystemTranslationHostView(coordinator: systemTranslationCoordinator)
             }
             #endif
@@ -57,11 +84,11 @@ struct ReaderContainerView: View {
             if isLoadingPage && primaryDisplayImage == nil && direction != .verticalWebtoon {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white).scaleEffect(1.2)
-                    Text(context.chapter.format.supportsRemoteRangeStreaming && context.source != nil
-                         ? "正在通过 HTTP Range 免解压读取..."
-                         : "正在加载页面...")
+                    Text(loadingStatusText)
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
                 }
             }
 
@@ -77,7 +104,13 @@ struct ReaderContainerView: View {
                         .padding(.horizontal, 28)
                     HStack(spacing: 14) {
                         Button("重试") {
-                            Task { await loadCurrentSpread() }
+                            Task {
+                                if totalPages == 0, let s = session {
+                                    await initializeSession(s)
+                                } else {
+                                    await loadCurrentSpread()
+                                }
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         Button("返回") { dismiss() }
@@ -117,12 +150,8 @@ struct ReaderContainerView: View {
             dualPageEnabled = store.settings.dualPageInLandscape
             firstPageSingleOffset = store.settings.firstPageSingleOffset
             enhancePreset = store.settings.enhancePreset
-            currentPageIndex = max(0, context.chapter.lastReadPage)
             UIApplication.shared.isIdleTimerDisabled = store.settings.keepScreenAwake
-
-            let s = ChapterPageSession(chapter: context.chapter, source: context.source)
-            self.session = s
-            Task { await initializeSession(s) }
+            openChapter(currentChapter, startAtLastPage: false)
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -189,6 +218,10 @@ struct ReaderContainerView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxWidth: .infinity)
+                        } else if let error = webtoonErrors[idx] {
+                            Button("第 \(idx + 1) 页加载失败 · \(error) · 点此重试") {
+                                webtoonErrors[idx] = nil
+                            }.padding()
                         } else {
                             Rectangle()
                                 .fill(Color(white: 0.12))
@@ -201,11 +234,12 @@ struct ReaderContainerView: View {
                                 }
                         }
                     }
+                    .onDisappear { webtoonImages.removeValue(forKey: idx) }
                     .onAppear {
                         currentPageIndex = idx
                         store.updateProgress(
                             bookID: context.book.id,
-                            chapterID: context.chapter.id,
+                            chapterID: currentChapter.id,
                             pageIndex: idx,
                             totalPages: totalPages
                         )
@@ -275,9 +309,10 @@ struct ReaderContainerView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("\(context.chapter.title) · \(pageBadgeText)")
+                    Text("\(currentChapter.title) · \(pageBadgeText)")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
                 }
 
                 Spacer()
@@ -321,36 +356,74 @@ struct ReaderContainerView: View {
 
             Spacer()
 
-            // Bottom AI pill + Page scrubber
+            // Bottom AI pill + optional Chapter switcher + Safe Page scrubber
             VStack(spacing: 10) {
                 aiToolbarPill
 
+                if liveChapters.count > 1 {
+                    HStack(spacing: 16) {
+                        Button {
+                            switchChapter(offset: -1, startAtLastPage: false)
+                        } label: {
+                            Label("上一话", systemImage: "backward.end.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .disabled(!hasPrevChapter)
+                        .foregroundStyle(hasPrevChapter ? .white : .white.opacity(0.35))
+
+                        if let idx = currentChapterIndex {
+                            Text("第 \(idx + 1) / \(liveChapters.count) 话")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+
+                        Button {
+                            switchChapter(offset: 1, startAtLastPage: false)
+                        } label: {
+                            Label("下一话", systemImage: "forward.end.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .disabled(!hasNextChapter)
+                        .foregroundStyle(hasNextChapter ? .white : .white.opacity(0.35))
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 HStack(spacing: 12) {
-                    Text("\(currentPageIndex + 1)")
+                    Text("\(totalPages > 0 ? currentPageIndex + 1 : 0)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white)
-                        .frame(width: 30)
+                        .frame(width: 34)
 
-                    Slider(
-                        value: Binding(
-                            get: { Double(currentPageIndex) },
-                            set: { currentPageIndex = Int($0.rounded()) }
-                        ),
-                        in: 0...Double(max(0, totalPages - 1)),
-                        step: 1,
-                        onEditingChanged: { editing in
-                            if !editing {
-                                currentPanelIndex = 0
-                                Task { await loadCurrentSpread() }
+                    // Guard against SwiftUI Slider crash when range is `0...0` with `step: 1`
+                    if totalPages > 1 {
+                        let maxPage = Double(totalPages - 1)
+                        Slider(
+                            value: Binding(
+                                get: { min(maxPage, max(0, Double(currentPageIndex))) },
+                                set: { currentPageIndex = min(totalPages - 1, max(0, Int($0.rounded()))) }
+                            ),
+                            in: 0...maxPage,
+                            step: 1,
+                            onEditingChanged: { editing in
+                                if !editing {
+                                    currentPanelIndex = 0
+                                    Task { await loadCurrentSpread() }
+                                }
                             }
-                        }
-                    )
-                    .tint(Color(hex: "#C9553E"))
+                        )
+                        .tint(Color(hex: "#C9553E"))
+                    } else {
+                        Capsule()
+                            .fill(Color.white.opacity(0.25))
+                            .frame(height: 4)
+                            .frame(maxWidth: .infinity)
+                    }
 
-                    Text("\(max(1, totalPages))")
+                    Text("\(totalPages)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 30)
+                        .frame(width: 34)
                 }
                 .padding(.horizontal, 18)
             }
@@ -458,20 +531,61 @@ struct ReaderContainerView: View {
         if secondaryDisplayImage != nil {
             return "P\(currentPageIndex + 1)-\(currentPageIndex + 2)/\(max(1, totalPages))"
         }
-        return "P\(currentPageIndex + 1)/\(max(1, totalPages))"
+        return totalPages > 0 ? "P\(currentPageIndex + 1)/\(totalPages)" : "准备中..."
     }
 
-    // MARK: - Loading & Navigation Logic
+    // MARK: - Chapter & Session Management
 
-    private func initializeSession(_ s: ChapterPageSession) async {
+    private func openChapter(_ chapter: MangaChapter, startAtLastPage: Bool) {
+        currentChapter = chapter
+        primaryRawImage = nil
+        primaryDisplayImage = nil
+        secondaryDisplayImage = nil
+        loadID = UUID()
+        webtoonErrors = [:]
+        webtoonImages = [:]
+        bubblesByPage = [:]
+        detectedPanels = []
+        currentPanelIndex = 0
+        totalPages = 0
+        currentPageIndex = startAtLastPage ? 0 : max(0, chapter.lastReadPage)
+        loadingStatusText = "正在连接「\(chapter.title)」..."
+
+        let src = store.source(for: chapter.sourceID ?? context.book.sourceID) ?? context.source
+        let s = ChapterPageSession(chapter: chapter, source: src)
+        self.session = s
+        Task { await initializeSession(s, jumpToEnd: startAtLastPage) }
+    }
+
+    private func switchChapter(offset: Int, startAtLastPage: Bool) {
+        guard let idx = currentChapterIndex else { return }
+        let targetIdx = idx + offset
+        guard targetIdx >= 0 && targetIdx < liveChapters.count else { return }
+        let nextChapter = liveChapters[targetIdx]
+        showTransientStatus("切换至：\(nextChapter.title)")
+        openChapter(nextChapter, startAtLastPage: startAtLastPage)
+    }
+
+    private func initializeSession(_ s: ChapterPageSession, jumpToEnd: Bool = false) async {
         isLoadingPage = true
         loadError = nil
         do {
-            let count = try await s.prepare()
+            let count = try await s.prepare { msg in
+                await MainActor.run {
+                    self.loadingStatusText = msg
+                }
+            }
+            guard session === s else { return }
+            guard count > 0 else { throw ProviderError.parsingFailed("没有可读页面") }
             totalPages = count
-            currentPageIndex = min(max(0, currentPageIndex), max(0, count - 1))
+            if jumpToEnd {
+                currentPageIndex = max(0, count - 1)
+            } else {
+                currentPageIndex = min(max(0, currentPageIndex), max(0, count - 1))
+            }
             await loadCurrentSpread()
         } catch {
+            guard session === s else { return }
             loadError = error.localizedDescription
             isLoadingPage = false
         }
@@ -484,7 +598,6 @@ struct ReaderContainerView: View {
         if firstPageSingleOffset && pageIndex == 0 {
             return false
         }
-        // Auto-detect wide double-page spread illustration
         if primary.size.width > primary.size.height * 1.05 {
             return false
         }
@@ -495,28 +608,37 @@ struct ReaderContainerView: View {
         guard let session, totalPages > 0 else { return }
         isLoadingPage = true
         loadError = nil
-        defer { isLoadingPage = false }
+        loadingStatusText = "正在加载第 \(currentPageIndex + 1) 页..."
+        let id = UUID()
+        loadID = id
+        let page = currentPageIndex
+        defer { if id == loadID { isLoadingPage = false } }
 
         do {
-            let rawPrimary = try await session.loadPage(at: currentPageIndex)
+            let rawPrimary = try await session.loadPage(at: page)
             let enhancedPrimary = await MangaEnhancerEngine.shared.enhance(
                 image: rawPrimary,
                 preset: enhancePreset,
-                cacheKeyPrefix: "\(context.chapter.id.uuidString)_p\(currentPageIndex)"
+                cacheKeyPrefix: "\(currentChapter.id.uuidString)_p\(page)"
             )
+            guard id == loadID, page == currentPageIndex else { return }
             primaryRawImage = rawPrimary
             primaryDisplayImage = enhancedPrimary
 
-            if !isGuidedPanelMode && !isComparingSplit && !isTranslationActive && shouldPairDualPage(for: currentPageIndex, primary: rawPrimary) {
-                let rawSecond = try await session.loadPage(at: currentPageIndex + 1)
+            secondaryDisplayImage = nil
+            if !isGuidedPanelMode && !isComparingSplit && !isTranslationActive && shouldPairDualPage(for: page, primary: rawPrimary) {
+                let rawSecond = try await session.loadPage(at: page + 1)
+                guard id == loadID, page == currentPageIndex else { return }
                 if rawSecond.size.width > rawSecond.size.height * 1.05 {
                     secondaryDisplayImage = nil
                 } else {
-                    secondaryDisplayImage = await MangaEnhancerEngine.shared.enhance(
+                    let enhancedSecond = await MangaEnhancerEngine.shared.enhance(
                         image: rawSecond,
                         preset: enhancePreset,
-                        cacheKeyPrefix: "\(context.chapter.id.uuidString)_p\(currentPageIndex + 1)"
+                        cacheKeyPrefix: "\(currentChapter.id.uuidString)_p\(page + 1)"
                     )
+                    guard id == loadID, page == currentPageIndex else { return }
+                    secondaryDisplayImage = enhancedSecond
                 }
             } else {
                 secondaryDisplayImage = nil
@@ -524,34 +646,39 @@ struct ReaderContainerView: View {
 
             store.updateProgress(
                 bookID: context.book.id,
-                chapterID: context.chapter.id,
-                pageIndex: currentPageIndex,
+                chapterID: currentChapter.id,
+                pageIndex: page,
                 totalPages: totalPages,
-                coverImage: currentPageIndex == 0 ? rawPrimary : nil
+                coverImage: page == 0 ? rawPrimary : nil
             )
 
-            await session.prefetch(around: currentPageIndex, ahead: store.settings.prefetchPagesAhead)
+            await session.prefetch(around: page, ahead: store.settings.prefetchPagesAhead)
 
             if isGuidedPanelMode {
                 await detectPanelsForCurrentPage(rawPrimary)
             }
-            if isTranslationActive && bubblesByPage[currentPageIndex] == nil {
+            if isTranslationActive && bubblesByPage[page] == nil {
                 await translateCurrentPage(rawPrimary)
             }
         } catch {
+            guard id == loadID, page == currentPageIndex else { return }
             loadError = error.localizedDescription
         }
     }
 
     private func loadWebtoonPage(_ idx: Int) async {
         guard let session else { return }
-        if let raw = try? await session.loadPage(at: idx) {
+        do {
+            let raw = try await session.loadPage(at: idx)
             let out = await MangaEnhancerEngine.shared.enhance(
                 image: raw,
                 preset: enhancePreset,
-                cacheKeyPrefix: "\(context.chapter.id.uuidString)_p\(idx)"
+                cacheKeyPrefix: "\(currentChapter.id.uuidString)_p\(idx)"
             )
+            guard !Task.isCancelled, self.session === session else { return }
             webtoonImages[idx] = out
+        } catch {
+            if !Task.isCancelled && self.session === session { webtoonErrors[idx] = error.localizedDescription }
         }
     }
 
@@ -582,12 +709,24 @@ struct ReaderContainerView: View {
 
     private func stepPage(delta: Int, jumpToLastPanel: Bool) {
         guard totalPages > 0 else { return }
-        let next = min(totalPages - 1, max(0, currentPageIndex + delta))
-        if next == currentPageIndex {
-            showTransientStatus(delta > 0 ? "已经是最后一页" : "已经是第一页")
+        let rawNext = currentPageIndex + delta
+        if rawNext >= totalPages {
+            if hasNextChapter {
+                switchChapter(offset: 1, startAtLastPage: false)
+            } else {
+                showTransientStatus("已经是最后一页")
+            }
             return
         }
-        currentPageIndex = next
+        if rawNext < 0 {
+            if hasPrevChapter {
+                switchChapter(offset: -1, startAtLastPage: true)
+            } else {
+                showTransientStatus("已经是第一页")
+            }
+            return
+        }
+        currentPageIndex = rawNext
         currentPanelIndex = jumpToLastPanel ? Int.max : 0
         Task { await loadCurrentSpread() }
     }
@@ -671,7 +810,6 @@ struct ReaderContainerView: View {
                         targetLanguageCode: store.settings.targetLanguageCode
                     )
                 } catch {
-                    // Fallback to cloud LLM if API key is configured
                     let llmKey = KeychainHelper.aiTranslateAPIKey()
                     if !llmKey.isEmpty {
                         overlays = try await MangaBubbleTranslator.translateViaCloudLLM(
