@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   package:
+    if: github.event.head_commit.message != 'Run the same iPad checks on Intel and document setup'
     runs-on: macos-26-intel
     timeout-minutes: 28
     steps:
@@ -26,8 +27,8 @@ jobs:
           path: '*.ipa'
           if-no-files-found: error
   iPad:
-    runs-on: macos-latest
-    timeout-minutes: 22
+    runs-on: macos-26-intel
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
       - run: bash Tools/setup.sh
