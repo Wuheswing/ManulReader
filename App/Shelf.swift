@@ -13,54 +13,101 @@ struct MochiShelfApp:App {
 
 struct Jacket:View {
     let book:Volume
-    var strip:Int?=nil
+
     @State private var cover:UIImage?
     var body:some View {
         GeometryReader { g in
             ZStack {
                 Color(hue:Double(book.id.utf8.reduce(0){$0+Int($1)}%100)/100,saturation:0.25,brightness:0.38)
                 if let cover {
-                    if let strip {
-                        let h=g.size.height
-                        let width=max(g.size.width,h*cover.size.width/max(1,cover.size.height))
-                        Image(uiImage:cover).resizable().scaledToFill()
-                            .frame(width:width,height:h)
-                            .offset(x:(CGFloat(strip%4)-1.5)*(width-g.size.width)*0.19)
-                    } else {
-                        Image(uiImage:cover).resizable().scaledToFill().frame(width:g.size.width,height:g.size.height)
-                    }
+                    Image(uiImage:cover).resizable().scaledToFill().frame(width:g.size.width,height:g.size.height)
                 } else { Image(systemName:"book.closed.fill").foregroundStyle(.white.opacity(0.4)) }
             }.frame(width:g.size.width,height:g.size.height).clipped()
         }
         .task(id:book.id) {
-            cover=nil
-            cover=try? await CoverQueue.shared.image(book)
+            let next=try? await CoverQueue.shared.image(book)
+            if !Task.isCancelled { cover=next }
         }
     }
 }
 
-struct Spine:View {
-    let book:Volume
-    let slot:Int
-    let width:CGFloat
-    let height:CGFloat
-    var body:some View {
-        ZStack {
-            Jacket(book:book,strip:slot)
-            LinearGradient(colors:[.black.opacity(0.66),.white.opacity(0.28),.clear,.clear,.black.opacity(0.56)],startPoint:.leading,endPoint:.trailing)
-            LinearGradient(colors:[.white.opacity(0.3),.clear,.clear,.black.opacity(0.5)],startPoint:.top,endPoint:.bottom)
-            Text(book.title+"  "+["①","②","③","④"][slot%4])
-                .font(.system(size:min(width*0.54,21),weight:.black,design:.rounded))
-                .foregroundStyle(.black)
-                .lineLimit(1).minimumScaleFactor(0.7)
-                .frame(width:height*0.63)
-                .shadow(color:.white,radius:0.6,x:1,y:1).shadow(color:.white,radius:0.6,x:-1,y:-1)
-                .shadow(color:.white,radius:0.6,x:1,y:-1).shadow(color:.white,radius:0.6,x:-1,y:1)
-                .rotationEffect(.degrees(90)).offset(y:-height*0.09)
+// Rasterize each group of spines once. Scrolling only composites one small image
+// per series, even with four covers, lettering and highlights.
+private actor SpineArt {
+    static let shared=SpineArt()
+    let cache=NSCache<NSString,UIImage>()
+    init(){cache.totalCostLimit=32*1024*1024}
+    func artwork(_ books:[Volume],_ key:String,_ width:CGFloat,_ scale:CGFloat,_ index:Int) async throws -> UIImage {
+        if let hit=cache.object(forKey:key as NSString) { return hit }
+        var images=[UIImage?]()
+        for book in books {
+            try Task.checkCancellation()
+            images.append(try? await CoverQueue.shared.image(book))
         }
-        .frame(width:width,height:height)
-        .clipShape(RoundedRectangle(cornerRadius:2))
-        .overlay(RoundedRectangle(cornerRadius:2).stroke(.white.opacity(0.16),lineWidth:0.6))
+        try Task.checkCancellation()
+        let height=width*2.16
+        let w=width/CGFloat(max(3,books.count))
+        let top:[CGFloat]=[1,0.94,0.95,0.95,1,0.84,0.94,0.96,0.95]
+        let format=UIGraphicsImageRendererFormat()
+        format.scale=scale
+        format.preferredRange = .standard
+        let size=CGSize(width:width,height:height)
+        let result=UIGraphicsImageRenderer(size:size,format:format).image { context in
+            let cg=context.cgContext
+            let colors=[UIColor.black.withAlphaComponent(0.6),UIColor.white.withAlphaComponent(0.24),UIColor.clear,UIColor.clear,UIColor.black.withAlphaComponent(0.55)]
+            let gradient=CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:colors.map(\.cgColor) as CFArray,locations:nil)
+            for (i,book) in books.enumerated() {
+                let h=height*top[index%9]-CGFloat((i*7+index)%5)*width*0.009
+                let x=(width-w*CGFloat(books.count))/2+CGFloat(i)*w
+                let rect=CGRect(x:x,y:height-h,width:w,height:h)
+                cg.saveGState()
+                UIBezierPath(roundedRect:rect,cornerRadius:2).addClip()
+                UIColor.darkGray.setFill()
+                cg.fill(rect)
+                if let art=images[i] {
+                    let dw=max(w,h*art.size.width/max(1,art.size.height))
+                    let dx=(CGFloat(i)-1.5)*(dw-w)*0.19
+                    art.draw(in:CGRect(x:rect.midX-dw/2+dx,y:rect.minY,width:dw,height:h))
+                }
+                if let gradient {
+                    cg.drawLinearGradient(gradient,start:CGPoint(x:x,y:0),end:CGPoint(x:x+w,y:0),options:[])
+                }
+                let name=book.title+"  "+["①","②","③","④"][i]
+                let style=NSMutableParagraphStyle()
+                style.lineBreakMode = .byTruncatingTail
+                style.alignment = .center
+                let font=UIFont.systemFont(ofSize:min(w*0.54,21),weight:.black)
+                cg.translateBy(x:rect.midX,y:rect.minY+h*0.41)
+                cg.rotate(by:.pi/2)
+                let textBox=CGRect(x:-h*0.315,y:-font.lineHeight/2,width:h*0.63,height:font.lineHeight+1)
+                let attrs:[NSAttributedString.Key:Any]=[.font:font,.paragraphStyle:style,.foregroundColor:UIColor.black,.strokeColor:UIColor.white,.strokeWidth:-7]
+                (name as NSString).draw(in:textBox,withAttributes:attrs)
+                cg.restoreGState()
+            }
+        }
+        if !images.contains(where:{$0 == nil}) {
+            cache.setObject(result,forKey:key as NSString,cost:Int(width*height*scale*scale*4))
+        }
+        return result
+    }
+}
+
+private struct Spines:View {
+    let books:[Volume]
+    let width:CGFloat
+    let index:Int
+    @Environment(\.displayScale) private var scale
+    @State private var art:UIImage?
+    var body:some View {
+        let key="\(width)-\(scale)-\(index%45)-"+books.map{$0.id+"|"+$0.title}.joined(separator:"/")
+        ZStack {
+            if let art { Image(uiImage:art).resizable() }
+            else { RoundedRectangle(cornerRadius:3).fill(Color(white:0.115)) }
+        }
+        .task(id:key) {
+            let next=try? await SpineArt.shared.artwork(books,key,width,scale,index)
+            if !Task.isCancelled { art=next }
+        }
     }
 }
 
@@ -70,16 +117,9 @@ struct BundleStack:View {
     let index:Int
     var body:some View {
         let h=width*2.16
-        let top=[1.0,0.94,0.95,0.95,1,0.84,0.94,0.96,0.95][index%9]
-        let n=min(4,set.items.count)
         ZStack(alignment:.bottom) {
-            HStack(alignment:.bottom,spacing:0) {
-                ForEach(Array(set.items.prefix(4).enumerated()),id:\.element.id) { slot,item in
-                    let delta=CGFloat((slot*7+index)%5)*width*0.009
-                    Spine(book:item,slot:slot,width:width/CGFloat(max(n,3)),height:h*top-delta)
-                }
-            }
-            .frame(width:width,height:h,alignment:.bottom)
+            Spines(books:Array(set.items.prefix(4)),width:width,index:index)
+                .frame(width:width,height:h)
             ZStack {
                 LinearGradient(colors:[Color(white:0.135),Color(white:0.205),Color(white:0.125)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 VStack(spacing:width*0.026) {
@@ -97,7 +137,6 @@ struct BundleStack:View {
             .frame(width:width+1,height:width*0.51)
             .overlay(RoundedRectangle(cornerRadius:2).stroke(.white.opacity(0.13),lineWidth:0.7))
             .clipShape(RoundedRectangle(cornerRadius:2))
-            .shadow(color:.black.opacity(0.85),radius:3,y:2)
             .padding(.bottom,width*0.036)
         }.frame(width:width,height:h)
     }
@@ -111,7 +150,7 @@ struct ContinueCard:View {
     var body:some View {
         let h=width*0.355
         ZStack {
-            Jacket(book:book).blur(radius:22).scaleEffect(1.4)
+            Jacket(book:book).frame(width:width/6,height:h/6).blur(radius:4).scaleEffect(7)
             Color.black.opacity(0.46)
             HStack(spacing:0) {
                 Button(action:open) {
@@ -155,7 +194,12 @@ struct Home:View {
     @State var sidebar=false
     @State var started=false
     @State var pending:Volume?
-    var sets:[CollectionSet] { library.series(search ? query:"",sortedByRecent:recent).filter{samples || $0.items[0].origin != .sample} }
+    @State private var snapshot=ShelfSnapshot()
+    @State private var loaded=false
+    var shelfQuery:ShelfQuery? {
+        guard library.current==nil,tab==0 else { return nil }
+        return ShelfQuery(revision:library.revision,filter:library.filter,search:search ? query:"",recent:recent,samples:samples)
+    }
     var body:some View {
         GeometryReader { geo in
             let wide=geo.size.width>710
@@ -167,7 +211,7 @@ struct Home:View {
                     }
                     HStack(spacing:0) {
                         if sidebar && wide {
-                            List(sets) { group in Button(group.title){selected=group}.lineLimit(1) }
+                            List(snapshot.sets) { group in Button(group.title){selected=group}.lineLimit(1) }
                                 .listStyle(.plain).frame(width:185)
                         }
                         shelf(width:geo.size.width-(sidebar && wide ? 185:0))
@@ -180,6 +224,16 @@ struct Home:View {
         .foregroundStyle(.white).tint(.white).background(Color.black.ignoresSafeArea())
         .task {
             if !started { started=true;if library.connected {library.scan()} }
+        }
+        .task(id:shelfQuery) {
+            guard let request=shelfQuery else { return }
+            do {
+                if !request.search.isEmpty { try await Task.sleep(for:.milliseconds(150)) }
+                let next=try await ShelfSnapshot.make(library.items,request)
+                try Task.checkCancellation()
+                snapshot=next
+                loaded=true
+            } catch { }
         }
         .sheet(item:$selected,onDismiss:{
             if let pending { library.open(pending);self.pending=nil }
@@ -232,8 +286,8 @@ struct Home:View {
         let columns=max(2,Int(round((width-2*margin)/111)))
         let spacing:CGFloat=4
         let cell=max(44,(width-2*margin-spacing*CGFloat(columns-1))/CGFloat(columns))
-        let entries=sets
-        let history=library.reading.filter { (samples || $0.origin != .sample) && (library.filter=="全部" || library.visible.contains($0)) }
+        let entries=snapshot.sets
+        let history=snapshot.history
         return ScrollView {
             VStack(alignment:.leading,spacing:0) {
                 if library.scanning {
@@ -252,7 +306,8 @@ struct Home:View {
                         }.padding(.horizontal,18)
                     }.buttonStyle(.plain)
                 }
-                if entries.isEmpty {
+                if !loaded { ProgressView().frame(maxWidth:.infinity).padding(40) }
+                else if entries.isEmpty {
                     ContentUnavailableView {
                         Label("书库里还没有匹配的漫画",systemImage:"books.vertical")
                     } actions:{Button("添加来源"){tab=1}}.padding(.top,76)

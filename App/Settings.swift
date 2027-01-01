@@ -21,7 +21,7 @@ struct Sources:View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 HStack {
                     TextField("漫画目录，例如 /漫画",text:$path).autocorrectionDisabled()
-                    Button("选目录"){current="/";listing=true}.buttonStyle(.borderless).disabled(token.isEmpty)
+                    Button("选目录"){current="/";listing=true}.buttonStyle(.borderless).disabled((secret.isEmpty && !library.connected))
                 }
                 Button {
                     testing=true;error=""
@@ -31,7 +31,7 @@ struct Sources:View {
                         catch {self.error=error.localizedDescription}
                     }
                 } label:{ HStack{Text(testing ? "正在验证目录":"连接并同步书库");Spacer();if testing {ProgressView()} } }
-                    .disabled(token.isEmpty || testing || path.isEmpty)
+                    .disabled((secret.isEmpty && !library.connected) || testing || path.isEmpty)
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 if !library.status.isEmpty { Text(library.status).font(.footnote).foregroundStyle(.secondary) }
                 if library.connected {Button("断开百度网盘",role:.destructive){confirm=true}}
@@ -128,7 +128,6 @@ struct Volumes:View {
 }
 
 struct Preferences:View {
-    @AppStorage("repair") var quality=0
     @AppStorage("rtl") var rtl=true
     @AppStorage("split") var split=true
     @AppStorage("grid") var grid=false
@@ -136,20 +135,13 @@ struct Preferences:View {
     @EnvironmentObject var library:Library
     var body:some View {
         Form {
-            Section("默认阅读方式") {
-                Toggle("右滑前进 · 从右往左读",isOn:$rtl)
-                Toggle("自动识别和裁剪双页",isOn:$split)
-                Picker("AI 画质修复",selection:$quality) {
-                    Text("关闭").tag(0);Text("自然").tag(1);Text("加强").tag(2)
-                }
-                Text("修复模型在设备上处理图像，不上传漫画。打开书后可单独调整翻页方向和双页裁剪。").font(.footnote).foregroundStyle(.secondary)
-            }
+            ReadingOptions(rtl:$rtl,split:$split)
             Section("书库") {
                 Toggle("使用封面网格",isOn:$grid)
                 Toggle("显示样书",isOn:$samples).onChange(of:samples){_,flag in if flag {library.resetDemo()}}
                 Text("样书是原创封面图集，用于预览书脊和翻页。导入自己的 PDF 后，书库将自动改用实际封面。").font(.footnote).foregroundStyle(.secondary)
             }
-            Section {Text("墨架 · MochiShelf 1.0").foregroundStyle(.secondary)}
+            Section {Text("墨架 · MochiShelf 1.1").foregroundStyle(.secondary)}
         }.scrollContentBackground(.hidden).tint(.green)
     }
 }

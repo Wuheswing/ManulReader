@@ -9,7 +9,7 @@ permissions:
 jobs:
   package:
     if: "!startsWith(github.event.head_commit.message, 'test:')"
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
           path: '*.ipa'
           if-no-files-found: error
   iPad:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
@@ -39,11 +39,11 @@ jobs:
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           xcrun simctl boot "$DEVICE" || true
           mkdir -p shots
-          xcodebuild build-for-testing -project MochiShelf.xcodeproj -scheme MochiShelf -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/test CODE_SIGNING_ALLOWED=NO | tail -12
+          xcodebuild build-for-testing -project MochiShelf.xcodeproj -scheme MochiShelf -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/test CODE_SIGNING_ALLOWED=NO | tee simulator-build.log | tail -20
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" build/test/Build/Products/Debug-iphonesimulator/MochiShelf.app
           xcrun simctl launch "$DEVICE" com.yiqiu.mochishelf
-          sleep 25
+          sleep 12
           xcrun simctl io "$DEVICE" screenshot shots/Library.png
           xcrun simctl terminate "$DEVICE" com.yiqiu.mochishelf || true
           python3 Tests/server.py &
@@ -55,7 +55,7 @@ jobs:
           mkdir -p shots
           find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data" -name 'Mochi-*.png' -exec cp {} shots/ \; || true
           xcrun xcresulttool export attachments --path Run.xcresult --output-path shots/attachments || true
-          grep 'error:' simulator.log || true
+          grep 'error:' simulator*.log || true
       - if: always()
         uses: actions/upload-artifact@v4
         with:

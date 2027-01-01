@@ -146,35 +146,56 @@ final class PDFBook: @unchecked Sendable {
     private let queue=DispatchQueue(label:"ink.pdf",qos:.userInitiated)
     private let stream:RemoteFile?
     private var doc:CGPDFDocument?
-    private var saved:(Int,Int,Rendered)?
+    // Accessed only on queue. Keep adjacent pages under a bounded memory budget.
+    private final class Entry {
+        let value:Rendered
+        init(_ page:Rendered) { value=page }
+    }
+    private let cache=NSCache<NSNumber,Entry>()
+    private final class Request: @unchecked Sendable {
+        private let lock=NSLock()
+        private var cancelled=false
+        func cancel() { lock.lock(); cancelled=true; lock.unlock() }
+        var isCancelled:Bool { lock.lock(); defer { lock.unlock() };return cancelled }
+    }
     init(_ item:Volume,token:String) {
         self.item=item
+        cache.countLimit=3
+        cache.totalCostLimit=84*1024*1024
         stream = (item.origin == .test || (item.origin == .baidu && !item.hasCopy)) ? RemoteFile(item,token:token) : nil
     }
     func render(_ index:Int,quality:Int=0,cover:Bool=false) async throws -> Rendered {
         try Task.checkCancellation()
-        let result:Rendered = try await withCheckedThrowingContinuation { continuation in
-            queue.async { [self] in
-                do {
-                    if !cover, let saved, saved.0==index && saved.1==quality {
-                        continuation.resume(returning:saved.2);return
+        let key=NSNumber(value:index*4+quality)
+        if !cover,let hit=cache.object(forKey:key) {return hit.value}
+        let request=Request()
+        let result:Rendered = try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    if request.isCancelled { continuation.resume(throwing:CancellationError());return }
+                    if !cover,let hit=cache.object(forKey:key) {
+                        continuation.resume(returning:hit.value);return
                     }
-                    let page=try autoreleasepool { try draw(index,quality,cover) }
-                    if let failure=stream?.failure { throw failure }
-                    if !cover { saved=(index,quality,page) }
-                    continuation.resume(returning:page)
-                } catch {
-                    doc=nil
-                    let issue=stream?.failure ?? error
-                    stream?.failure=nil
-                    continuation.resume(throwing:issue)
+                    do {
+                        let page=try autoreleasepool { try draw(index,quality,cover,request) }
+                        if let failure=stream?.failure { throw failure }
+                        if !cover,let image=page.image.cgImage {
+                            cache.setObject(Entry(page),forKey:key,cost:image.bytesPerRow*image.height)
+                        }
+                        continuation.resume(returning:page)
+                    } catch {
+                        if stream?.failure != nil || !(error is CancellationError) { doc=nil }
+                        let issue=stream?.failure ?? error
+                        stream?.failure=nil
+                        continuation.resume(throwing:issue)
+                    }
                 }
             }
-        }
+        },onCancel:{request.cancel()})
         try Task.checkCancellation()
         return result
     }
-    private func draw(_ index:Int,_ quality:Int,_ cover:Bool) throws -> Rendered {
+    private func draw(_ index:Int,_ quality:Int,_ cover:Bool,_ request:Request) throws -> Rendered {
         if item.origin == .sample {
             let art=try Samples.page(item,index)
             return Rendered(image:quality>0 ? try Self.improve(art,quality) : art,total:6,seam:art.size.width>art.size.height ? 0.5:nil)
@@ -202,6 +223,7 @@ final class PDFBook: @unchecked Sendable {
         cg.concatenate(page.getDrawingTransform(.cropBox,rect:rect,rotate:0,preserveAspectRatio:true))
         cg.drawPDFPage(page)
         cg.restoreGState()
+        if request.isCancelled { throw CancellationError() }
         let seam:CGFloat? = spread ? Self.gutter(cg) : nil
         if quality>0 { Self.filter(cg,quality) }
         guard let image=cg.makeImage() else { throw Issue("无法绘制页面") }

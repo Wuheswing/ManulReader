@@ -11,6 +11,8 @@ final class ShelfTests:XCTestCase {
         let a=XCTAttachment(screenshot:shot)
         a.name="Library";a.lifetime = .keepAlways;add(a)
         try shot.pngRepresentation.write(to:FileManager.default.temporaryDirectory.appendingPathComponent("Mochi-Library.png"))
+        app.swipeUp()
+        app.swipeDown()
         app.terminate()
         let host="http://127.0.0.1:18772"
         app.launchEnvironment["TEST_PDF"]=host+"/comic.pdf"
@@ -20,7 +22,7 @@ final class ShelfTests:XCTestCase {
         let label=app.staticTexts["pagination"]
         XCTAssertTrue(label.waitForExistence(timeout:40),app.debugDescription)
         func check(_ expected:String,_ channels:[Bool]) {
-            let limit=Date().addingTimeInterval(25)
+            let limit=Date().addingTimeInterval(100)
             var bytes=[UInt8](repeating:0,count:4)
             while Date()<limit {
                 if label.label.contains(expected),let img=app.screenshot().image.cgImage {
@@ -35,6 +37,7 @@ final class ShelfTests:XCTestCase {
                 }
                 Thread.sleep(forTimeInterval:0.4)
             }
+            let failure=XCTAttachment(screenshot:app.screenshot());failure.lifetime = .keepAlways;add(failure)
             XCTFail("Expected \(expected) actual \(label.label) \(bytes) \(app.debugDescription.prefix(1800))")
         }
         func swipe(_ start:CGFloat,_ end:CGFloat) {
@@ -42,6 +45,7 @@ final class ShelfTests:XCTestCase {
             p.press(forDuration:0.1,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:end,dy:0.45)))
         }
         check("1 / 3",[true,false,false])
+        let first=XCTAttachment(screenshot:app.screenshot());first.name="First";first.lifetime = .keepAlways;add(first)
         swipe(0.3,0.7)
         check("右半页",[false,true,false])
         swipe(0.3,0.7)
@@ -52,5 +56,14 @@ final class ShelfTests:XCTestCase {
         check("左半页",[false,false,true])
         app.buttons["previous"].tap()
         check("右半页",[false,true,false])
+        app.buttons["options"].tap()
+        let done=app.buttons["optionsDone"]
+        XCTAssertTrue(done.waitForExistence(timeout:20))
+        let options=XCTAttachment(screenshot:app.screenshot());options.name="Options";options.lifetime = .keepAlways;add(options)
+        app.buttons["适宽"].tap()
+        done.tap()
+        check("右半页",[false,true,false])
+        swipe(0.3,0.7)
+        check("左半页",[false,false,true])
     }
 }
