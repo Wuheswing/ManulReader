@@ -20,13 +20,13 @@ jobs:
           xcodebuild -project MochiShelf.xcodeproj -scheme MochiShelf -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build | tee build.log | tail -40
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/MochiShelf.app Payload/
-          zip -q -r MochiShelf-$GITHUB_RUN_NUMBER-unsigned.ipa Payload
+          zip -q -r MochiShelf.ipa Payload
       - if: failure()
         run: grep -C 3 'error:' build.log || true
       - uses: actions/upload-artifact@v4
         with:
           name: MochiShelf-iOS
-          path: '*.ipa'
+          path: MochiShelf.ipa
           if-no-files-found: error
   iPad:
     runs-on: macos-26-intel
