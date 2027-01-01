@@ -273,7 +273,7 @@ actor CoverQueue {
         let work=Task.detached(priority:.utility) {
             if item.origin == .sample { return try Samples.page(item,0) }
             if let image=UIImage(contentsOfFile:item.coverURL.path) { return image.preparingForDisplay() ?? image }
-            let page=try await PDFBook(item,token:item.origin == .baidu ? Storage.token:"").render(0,cover:true)
+            let page=try await PDFBook(item).render(0,cover:true)
             try? page.image.jpegData(compressionQuality:0.85)?.write(to:item.coverURL,options:.atomic)
             return page.image
         }

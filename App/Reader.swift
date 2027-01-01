@@ -146,6 +146,7 @@ struct Reader:View {
     @State private var original=false
     @State private var showOptions=false
     @State private var prefetch:Task<Void,Never>?
+    @State private var warmTarget:Int?
     @State private var movingForward=true
     @State private var showSpinner=false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -153,7 +154,7 @@ struct Reader:View {
 
     init(_ item:Volume) {
         _volume=State(initialValue:item)
-        _engine=State(initialValue:PDFBook(item,token:item.origin == .baidu ? Storage.token:""))
+        _engine=State(initialValue:PDFBook(item))
     }
     var split:Bool { volume.split ?? splitDefault }
     var rtl:Bool { volume.rtl ?? defaultRTL }
@@ -289,8 +290,9 @@ struct Reader:View {
         if target>=0 && target<volume.count { load(target,forward ? 0:1);return }
         let siblings=style.autoVolume ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
         if let i=siblings.firstIndex(where:{$0.id==volume.id}),siblings.indices.contains(i+(forward ? 1:-1)) {
+            prefetch?.cancel();warmTarget=nil
             volume=siblings[i+(forward ? 1:-1)]
-            engine=PDFBook(volume,token:volume.origin == .baidu ? Storage.token:"")
+            engine=PDFBook(volume)
             last=nil;displayed=nil
             load(forward ? 0:-1,forward ? 0:1);return
         }
@@ -301,7 +303,8 @@ struct Reader:View {
     func load(_ index:Int,_ half:Int) {
         autoHide?.cancel()
         task?.cancel()
-        prefetch?.cancel()
+        if warmTarget != index { prefetch?.cancel() }
+        warmTarget=nil
         notice=nil;error=nil;waiting=true
         requested=max(0,index);desiredHalf=half
         let book=engine
@@ -344,9 +347,15 @@ struct Reader:View {
         displayed=page
     }
     func warmNext() {
-        prefetch?.cancel()
         let target=volume.page+(movingForward ? 1:-1)
-        guard style.preload,!waiting,target>=0,target<volume.count else {return}
+        guard style.preload,!waiting,target>=0,target<volume.count else {
+            prefetch?.cancel()
+            warmTarget=nil
+            return
+        }
+        if warmTarget==target { return }
+        prefetch?.cancel()
+        warmTarget=target
         let book=engine,mode=original ? 0:quality
         prefetch=Task(priority:.utility) {
             do {

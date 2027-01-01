@@ -144,7 +144,12 @@ struct Rendered {
 final class PDFBook: @unchecked Sendable {
     let item:Volume
     private let queue=DispatchQueue(label:"ink.pdf",qos:.userInitiated)
-    private let stream:RemoteFile?
+    // Open on the render queue so SwiftUI view construction never touches disk or Keychain.
+    private lazy var stream:RemoteFile? = {
+        if item.origin == .test {return RemoteFile(item,token:"")}
+        guard item.origin == .baidu,!item.hasCopy else {return nil}
+        return RemoteFile(item,token:Storage.token)
+    }()
     private var doc:CGPDFDocument?
     // Accessed only on queue. Keep adjacent pages under a bounded memory budget.
     private final class Entry {
@@ -158,11 +163,10 @@ final class PDFBook: @unchecked Sendable {
         func cancel() { lock.lock(); cancelled=true; lock.unlock() }
         var isCancelled:Bool { lock.lock(); defer { lock.unlock() };return cancelled }
     }
-    init(_ item:Volume,token:String) {
+    init(_ item:Volume) {
         self.item=item
         cache.countLimit=3
         cache.totalCostLimit=84*1024*1024
-        stream = (item.origin == .test || (item.origin == .baidu && !item.hasCopy)) ? RemoteFile(item,token:token) : nil
     }
     func render(_ index:Int,quality:Int=0,cover:Bool=false) async throws -> Rendered {
         try Task.checkCancellation()

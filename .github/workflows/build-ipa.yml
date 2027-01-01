@@ -9,25 +9,27 @@ permissions:
 jobs:
   package:
     if: "!startsWith(github.event.head_commit.message, 'test:')"
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
       - run: bash Tools/setup.sh
       - name: Build iPhone and iPad
         run: |
-          set -o pipefail
+          set -eo pipefail
           xcodebuild -project MochiShelf.xcodeproj -scheme MochiShelf -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build | tee build.log | tail -40
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/MochiShelf.app Payload/
           zip -q -r MochiShelf-$GITHUB_RUN_NUMBER-unsigned.ipa Payload
+      - if: failure()
+        run: grep -C 3 'error:' build.log || true
       - uses: actions/upload-artifact@v4
         with:
           name: MochiShelf-iOS
           path: '*.ipa'
           if-no-files-found: error
   iPad:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
