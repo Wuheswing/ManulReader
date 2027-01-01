@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum PageGeometry {
     // Fixed PDF page pairs keep back, forward, seeking and rotation reversible.
