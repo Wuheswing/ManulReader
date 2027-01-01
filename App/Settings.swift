@@ -141,7 +141,7 @@ struct Preferences:View {
                 Toggle("显示样书",isOn:$samples).onChange(of:samples){_,flag in if flag {library.resetDemo()}}
                 Text("样书是原创封面图集，用于预览书脊和翻页。导入自己的 PDF 后，书库将自动改用实际封面。").font(.footnote).foregroundStyle(.secondary)
             }
-            Section {Text("墨架 · MochiShelf 1.1").foregroundStyle(.secondary)}
+            Section {Text("墨架 · MochiShelf 1.2").foregroundStyle(.secondary)}
         }.scrollContentBackground(.hidden).tint(.green)
     }
 }

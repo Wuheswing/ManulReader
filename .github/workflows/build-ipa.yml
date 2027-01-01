@@ -14,6 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash Tools/setup.sh
+      - name: Validate spread layout, trim and two-scale restoration
+        run: |
+          set -eo pipefail
+          xcrun swiftc App/PageGeometry.swift Tests/Layout.swift -o "$RUNNER_TEMP/check-layout"
+          "$RUNNER_TEMP/check-layout"
+          xcrun clang -IApp -O2 -fsanitize=address App/Ink.c Tests/InkTest.c -o "$RUNNER_TEMP/check-ink"
+          "$RUNNER_TEMP/check-ink"
       - name: Build iPhone and iPad
         run: |
           set -eo pipefail

@@ -139,6 +139,7 @@ struct Rendered {
     var image:UIImage
     var total:Int
     var seam:CGFloat?
+    var content:CGRect?=nil
 }
 
 final class PDFBook: @unchecked Sendable {
@@ -229,9 +230,12 @@ final class PDFBook: @unchecked Sendable {
         cg.restoreGState()
         if request.isCancelled { throw CancellationError() }
         let seam:CGFloat? = spread ? Self.gutter(cg) : nil
+        let crop=cover ? nil:cg.data.map {
+            PageGeometry.content($0.assumingMemoryBound(to:UInt8.self),width:cg.width,height:cg.height,strideBytes:cg.bytesPerRow)
+        }
         if quality>0 { Self.filter(cg,quality) }
         guard let image=cg.makeImage() else { throw Issue("无法绘制页面") }
-        return Rendered(image:UIImage(cgImage:image),total:pdf.numberOfPages,seam:seam)
+        return Rendered(image:UIImage(cgImage:image),total:pdf.numberOfPages,seam:seam,content:crop)
     }
     private static func bitmap(_ size:CGSize) throws -> CGContext {
         guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:Int(size.width)*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { throw Issue("页面过大，内存不足") }
@@ -239,7 +243,7 @@ final class PDFBook: @unchecked Sendable {
     }
     private static func filter(_ cg:CGContext,_ quality:Int) {
         guard let pixels=cg.data else { return }
-        repairInk(pixels.assumingMemoryBound(to:UInt8.self),Int32(cg.width),Int32(cg.height),quality==1 ? 0.7 : 1.15)
+        repairInk(pixels.assumingMemoryBound(to:UInt8.self),Int32(cg.width),Int32(cg.height),quality==1 ? 0.7 : 1.15,quality>=3 ? 1:0)
     }
     private static func improve(_ image:UIImage,_ quality:Int) throws -> UIImage {
         guard let raw=image.cgImage else { return image }

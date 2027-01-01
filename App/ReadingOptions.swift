@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PageFit:String,Codable,CaseIterable {
-    case page="整页",width="适宽",height="适高"
+    case page="整页",width="适宽",height="适高",fill="铺满"
 }
 enum PageSurround:String,Codable,CaseIterable {
     case black="纯黑",gray="深灰",paper="米白",white="纯白"
@@ -15,7 +15,27 @@ enum PageSurround:String,Codable,CaseIterable {
     }
 }
 enum SwipeAxis:String,Codable,CaseIterable {
-    case both="横竖均可",horizontal="仅横向",vertical="仅竖向"
+    case both="横竖均可",horizontal="仅横向",vertical="仅竖向",down="下滑前进"
+}
+
+enum TurnEffect:String,Codable,CaseIterable {
+    case slide="推移",curl="卷页",fade="淡入",instant="无动画"
+}
+enum PageLayout:String,Codable,CaseIterable {
+    case auto="自动",single="单页",double="双页"
+    func facing(wide:Bool)->Bool { self == .double || (self == .auto && wide) }
+}
+enum GestureMode:String,Codable,CaseIterable {
+    case both="滑动和点击",swipe="仅滑动",tap="仅点击"
+}
+enum ReadingDirection:String,CaseIterable {
+    case left="左滑前进",right="右滑前进",up="上滑前进",down="下滑前进",both="横竖均可"
+}
+enum SourceLanguage:String,Codable,CaseIterable {
+    case japanese="日语",english="英语",korean="韩语"
+    var code:String {
+        switch self {case .japanese:return "ja";case .english:return "en";case .korean:return "ko"}
+    }
 }
 
 struct ReadingStyle:Codable,Equatable {
@@ -26,14 +46,29 @@ struct ReadingStyle:Codable,Equatable {
     var warmth=0.0
     var overlap=0.0
     var axis=SwipeAxis.both
-    var tap=true
+    var gesture=GestureMode.both
+    var layout=PageLayout.auto
+    var soloCover=false
+    var trim=true
+    var gap=0.0
+    var language=SourceLanguage.japanese
+    var effect=TurnEffect.slide
+    var speed=0.22
+    var vertical:Bool {axis == .vertical || axis == .down}
+    func direction(_ rtl:Bool)->ReadingDirection {
+        switch axis {
+        case .horizontal:return rtl ? .right:.left
+        case .vertical:return .up
+        case .down:return .down
+        case .both:return .both
+        }
+    }
     var hotZone=0.29
     var doubleZoom=2.5
     var hideDelay=5
     var pageNumber=false
     var autoVolume=true
     var preload=true
-    var transition=true
     var threshold=32.0
 }
 
@@ -48,7 +83,19 @@ struct ReadingStyle:Codable,Equatable {
         }
     }
     private init() {
-        style=UserDefaults.standard.data(forKey:Self.key).flatMap {try? JSONDecoder().decode(ReadingStyle.self,from:$0)} ?? ReadingStyle()
+        // Preferences written by 1.1 have no spread or transition fields.
+        let defaults=ReadingStyle()
+        guard let data=UserDefaults.standard.data(forKey:Self.key),
+              var old=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let encoded=try? JSONEncoder().encode(defaults),
+              let base=try? JSONSerialization.jsonObject(with:encoded) as? [String:Any] else {
+            style=defaults
+            return
+        }
+        if old["transition"] as? Bool == false {old["effect"]=TurnEffect.instant.rawValue}
+        if old["tap"] as? Bool == false {old["gesture"]=GestureMode.swipe.rawValue}
+        let merged=base.merging(old){_,current in current}
+        style=(try? JSONDecoder().decode(ReadingStyle.self,from:JSONSerialization.data(withJSONObject:merged))) ?? defaults
     }
 }
 
@@ -66,20 +113,59 @@ struct ReadingOptions:View {
         self.inBook=inBook
         self.resetBook=resetBook
     }
+    private var direction:Binding<ReadingDirection> {
+        Binding(get:{preferences.style.direction(rtl)},set:{value in
+            switch value {
+            case .left,.right:
+                rtl=value == .right
+                preferences.style.axis = .horizontal
+            case .up:preferences.style.axis = .vertical
+            case .down:preferences.style.axis = .down
+            case .both:preferences.style.axis = .both
+            }
+        })
+    }
     var body:some View {
         Group {
             Section {
-                Toggle("右滑前进，先读右半页",isOn:$rtl).accessibilityIdentifier("rtlSwitch")
-                Toggle("自动拆分横向双页",isOn:$split).accessibilityIdentifier("splitSwitch")
-                if let resetBook { Button("本卷恢复默认方向与拆页",action:resetBook) }
-            } header:{Text(inBook ? "本卷设置":"默认阅读方式")}
-              footer:{Text(inBook ? "以上两项仅对本卷生效，下方设置适用于所有漫画。":"可在阅读器中单独调整每卷的方向与拆页。")}
-            Section("页面布局") {
+                Picker("翻页方向",selection:direction) {
+                    ForEach(ReadingDirection.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }.accessibilityIdentifier("directionPicker")
+                Picker("翻页方式",selection:$preferences.style.effect) {
+                    ForEach(TurnEffect.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }.pickerStyle(.segmented)
+                Picker("翻页手势",selection:$preferences.style.gesture) {
+                    ForEach(GestureMode.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }
+                if preferences.style.effect != .instant {
+                    Picker("动画速度",selection:$preferences.style.speed) {
+                        Text("快速").tag(0.14);Text("标准").tag(0.22);Text("舒缓").tag(0.38)
+                    }
+                }
+            } header:{Text("翻页方式与方向")}
+              footer:{Text("横向翻页会同步调整左右页顺序。纵向翻页可独立选择阅读顺序，点击区改为屏幕上、下两侧。")}
+            Section {
+                Picker("显示页数",selection:$preferences.style.layout) {
+                    ForEach(PageLayout.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }.pickerStyle(.segmented)
+                if preferences.style.layout != .single {
+                    Toggle("封面单独显示",isOn:$preferences.style.soloCover)
+                    adjustment("双页间距",value:$preferences.style.gap,range:0...32,step:2,unit:" pt")
+                }
+                Picker("阅读顺序",selection:$rtl) {
+                    Text("先左后右").tag(false);Text("先右后左").tag(true)
+                }
+                Toggle("单页模式拆分横向跨页",isOn:$split).accessibilityIdentifier("splitSwitch")
+                if let resetBook {Button("本卷跟随默认顺序与拆页",action:resetBook)}
+            } header:{Text("单页与双页")}
+              footer:{Text("自动模式下，宽屏并排显示两页，竖屏显示单页。横向跨页在双页模式下整张显示。阅读顺序和拆页可按卷保存，其余设置全局通用。")}
+            Section("画面适配") {
+                Toggle("自动裁白边并放大",isOn:$preferences.style.trim)
                 Picker("缩放方式",selection:$preferences.style.fit) {
                     ForEach(PageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}
                 }.pickerStyle(.segmented)
                 if preferences.style.fit != .page {
-                    Text("超出屏幕时拖动查看，滑到边缘后再划一次翻页。").font(.footnote).foregroundStyle(.secondary)
+                    Text("铺满会居中放大，边缘可能超出屏幕。拖动查看，滑到边缘后再划一次翻页。").font(.footnote).foregroundStyle(.secondary)
                 }
                 adjustment("页面边距",value:$preferences.style.margin,range:0...48,step:2,unit:" pt")
                 if split { adjustment("中缝保留",value:$preferences.style.overlap,range:0...8,step:1,unit:"%") }
@@ -91,26 +177,29 @@ struct ReadingOptions:View {
             }
             Section {
                 Picker("AI 画质修复",selection:$quality) {
-                    Text("关闭").tag(0);Text("自然").tag(1);Text("加强").tag(2)
+                    Text("关闭").tag(0);Text("自然").tag(1);Text("加强").tag(2);Text("精修").tag(3)
                 }.pickerStyle(.segmented)
                 adjustment("降低亮度",value:$preferences.style.dim,range:0...70,step:5,unit:"%")
                 adjustment("暖色滤镜",value:$preferences.style.warmth,range:0...35,step:5,unit:"%")
             } header:{Text("AI 画质修复与护眼")}
-              footer:{Text("修复在设备上完成，开启后渲染耗时会增加。亮度与滤镜只影响阅读画面。")}
-            Section("翻页与手势") {
-                Picker("滑动翻页",selection:$preferences.style.axis) {
-                    ForEach(SwipeAxis.allCases,id:\.self){Text($0.rawValue).tag($0)}
+              footer:{Text("精修在两个尺度上修复线条和噪点，处理较慢。亮度与滤镜只影响阅读画面。")}
+            Section {
+                Picker("原文语言",selection:$preferences.style.language) {
+                    ForEach(SourceLanguage.allCases,id:\.self){ Text($0.rawValue).tag($0) }
                 }
-                adjustment("翻页距离",value:$preferences.style.threshold,range:16...80,step:4,unit:" pt")
-                Toggle("轻点屏幕两侧翻页",isOn:$preferences.style.tap).accessibilityIdentifier("tapSwitch")
-                if preferences.style.tap {
+            } header:{Text("生肉翻译")}
+              footer:{Text("在阅读器顶部点「译」。系统 18 及以上支持逐页识别并叠加简体中文，首次翻译可能需要下载语言包。")}
+            Section("手势细节") {
+                if preferences.style.gesture != .tap {
+                    adjustment("翻页距离",value:$preferences.style.threshold,range:16...80,step:4,unit:" pt")
+                }
+                if preferences.style.gesture != .swipe {
                     adjustment("单侧点击区",value:$preferences.style.hotZone,range:0.15...0.4,step:0.01,unit:"%",factor:100)
                 }
                 Picker("双击放大",selection:$preferences.style.doubleZoom) {
                     Text("关闭").tag(1.0)
                     ForEach([1.5,2,2.5,3,4],id:\.self){z in Text("\(z, specifier:"%.1f") 倍").tag(z)}
                 }
-                Toggle("淡入翻页",isOn:$preferences.style.transition)
                 Toggle("到卷末自动切换下一卷",isOn:$preferences.style.autoVolume)
             }
             Section("阅读工具栏") {

@@ -1,129 +1,5 @@
 import SwiftUI
 
-struct Paper: UIViewRepresentable {
-    let image:UIImage
-    let style:ReadingStyle
-    let animate:Bool
-    let turn:(Bool)->Void
-    let rtl:Bool
-    let toggle:()->Void
-
-    final class Surface:UIScrollView,UIScrollViewDelegate,UIGestureRecognizerDelegate {
-        let picture=UIImageView()
-        var bindings:Paper
-        var previous=CGSize.zero
-        var initialOffset=CGPoint.zero
-        let double=UITapGestureRecognizer()
-        var zoomingGesture=false
-        init(_ model:Paper) {
-            bindings=model
-            super.init(frame:.zero)
-            delegate=self
-            minimumZoomScale=1
-            maximumZoomScale=5
-            showsHorizontalScrollIndicator=false
-            showsVerticalScrollIndicator=false
-            contentInsetAdjustmentBehavior = .never
-            bounces=false
-            addSubview(picture)
-            picture.contentMode = .scaleAspectFit
-            let pan=UIPanGestureRecognizer(target:self,action:#selector(swipe(_:)))
-            pan.maximumNumberOfTouches=1
-            pan.delegate=self
-            let single=UITapGestureRecognizer(target:self,action:#selector(hit(_:)))
-            double.addTarget(self,action:#selector(magnify(_:)))
-            double.isEnabled=model.style.doubleZoom>1
-            double.numberOfTapsRequired=2
-            single.require(toFail:double)
-            addGestureRecognizer(pan)
-            addGestureRecognizer(single)
-            addGestureRecognizer(double)
-        }
-        required init?(coder:NSCoder){nil}
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard bounds.size != previous, bounds.width>0,bounds.height>0,let image=picture.image else { return }
-            previous=bounds.size
-            setZoomScale(1,animated:false)
-            let margin=CGFloat(bindings.style.margin)
-            let w=max(1,bounds.width-2*margin)/image.size.width
-            let h=max(1,bounds.height-2*margin)/image.size.height
-            let scale:CGFloat
-            switch bindings.style.fit {
-            case .page:scale=min(w,h)
-            case .width:scale=w
-            case .height:scale=h
-            }
-            let size=CGSize(width:image.size.width*scale,height:image.size.height*scale)
-            picture.frame=CGRect(origin:.zero,size:size)
-            contentSize=size
-            centerImage()
-            let x=bindings.rtl ? max(-contentInset.left,size.width-bounds.width+contentInset.right) : -contentInset.left
-            contentOffset=CGPoint(x:x,y:-contentInset.top)
-        }
-        func centerImage() {
-            let margin=CGFloat(bindings.style.margin)
-            let x=max(margin,(bounds.width-contentSize.width)/2)
-            let y=max(margin,(bounds.height-contentSize.height)/2)
-            let inset=UIEdgeInsets(top:y,left:x,bottom:y,right:x)
-            if contentInset != inset { contentInset=inset }
-        }
-        func scrollViewDidZoom(_ scrollView:UIScrollView) { centerImage() }
-        func viewForZooming(in scrollView:UIScrollView)->UIView? { picture }
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)->Bool {
-            other === panGestureRecognizer || other === pinchGestureRecognizer
-        }
-        @objc private func swipe(_ g:UIPanGestureRecognizer) {
-            if g.state == .began {
-                initialOffset=contentOffset
-                zoomingGesture=isZooming || zoomScale>1.01
-            }
-            guard g.state == .ended,zoomScale<1.01,!isZooming,!isZoomBouncing,!zoomingGesture else { return }
-            let d=g.translation(in:self)
-            let across=abs(d.x)>abs(d.y)
-            let axis=bindings.style.axis
-            guard abs(across ? d.x:d.y)>CGFloat(bindings.style.threshold),
-                  across ? axis != .vertical : axis != .horizontal else {return}
-            let start=across ? initialOffset.x:initialOffset.y
-            let leading=across ? -contentInset.left : -contentInset.top
-            let trailing=across ? contentSize.width-bounds.width+contentInset.right : contentSize.height-bounds.height+contentInset.bottom
-            guard (across ? d.x:d.y)>0 ? start<=leading+2 : start>=trailing-2 else {return}
-            bindings.turn(across ? (d.x>0)==bindings.rtl:d.y<0)
-        }
-        @objc private func hit(_ tap:UITapGestureRecognizer) {
-            let x=(tap.location(in:self).x-bounds.minX)/max(1,bounds.width)
-            let zone=CGFloat(bindings.style.hotZone)
-            if !bindings.style.tap || (x>zone && x<1-zone) || zoomScale>1.01 { bindings.toggle() }
-            else { bindings.turn((x<=zone)==bindings.rtl) }
-        }
-        @objc private func magnify(_ tap:UITapGestureRecognizer) {
-            if zoomScale>1.01 { setZoomScale(1,animated:true);return }
-            let p=tap.location(in:picture)
-            let factor=CGFloat(bindings.style.doubleZoom)
-            let w=bounds.width/factor,h=bounds.height/factor
-            zoom(to:CGRect(x:p.x-w/2,y:p.y-h/2,width:w,height:h),animated:true)
-        }
-    }
-    func makeUIView(context:Context)->Surface { Surface(self) }
-    func updateUIView(_ view:Surface,context:Context) {
-        let reset=view.bindings.style.fit != style.fit || view.bindings.style.margin != style.margin || view.bindings.rtl != rtl
-        view.bindings=self
-        view.double.isEnabled=style.doubleZoom>1
-        if view.picture.image !== image || reset {
-            if view.picture.image != nil && animate && !reset {
-                let effect=CATransition()
-                effect.type = .fade
-                effect.duration=0.13
-                view.layer.add(effect,forKey:"page")
-            }
-            view.previous = .zero
-            view.setZoomScale(1,animated:false)
-            view.picture.image=image
-            view.setNeedsLayout()
-        }
-    }
-}
-
 struct Reader:View {
     @EnvironmentObject private var library:Library
     @Environment(\.dismiss) private var dismiss
@@ -132,8 +8,12 @@ struct Reader:View {
     @AppStorage("rtl") private var defaultRTL=true
     @State private var volume:Volume
     @State private var engine:PDFBook
-    @State private var displayed:UIImage?
-    @State private var last:Rendered?
+    @State private var displayed:PageFrame?
+    @State private var wide:Bool?
+    @State private var translating=false
+    @State private var captions=[Caption]()
+    @State private var animateTurn=false
+    @Bindable private var preferences=ReadingPreferences.shared
     @State private var waiting=true
     @State private var controls=true
     @State private var error:String?
@@ -158,8 +38,15 @@ struct Reader:View {
     }
     var split:Bool { volume.split ?? splitDefault }
     var rtl:Bool { volume.rtl ?? defaultRTL }
-    var paired:Bool { split && last?.seam != nil }
+    var layout:LayoutRequest {
+        LayoutRequest(facing:style.layout.facing(wide:wide ?? false),
+                      soloCover:style.soloCover,split:split,rtl:rtl,trim:style.trim,overlap:style.overlap)
+    }
+    var paired:Bool {displayed?.divided == true}
     var pageText:String {
+        if let page=displayed,page.first != page.last {
+            return "\(page.first+1)–\(page.last+1) / \(page.total)"
+        }
         let number="\(volume.page+1) / \(volume.count)"
         if !paired { return number }
         return number + ((volume.part==0)==rtl ? " · 右半页":" · 左半页")
@@ -168,7 +55,8 @@ struct Reader:View {
         ZStack {
             style.background.color.ignoresSafeArea()
             if let displayed {
-                Paper(image:displayed,style:style,animate:style.transition && !reduceMotion,turn:turn,rtl:rtl,toggle:{
+                Paper(frame:displayed,captions:translating ? captions:[],style:style,
+                      animate:animateTurn && !reduceMotion,forward:movingForward,turn:turn,rtl:rtl,toggle:{
                     withAnimation(.easeOut(duration:0.18)){controls.toggle()}
                     if controls { scheduleHide() }
                 }).ignoresSafeArea()
@@ -181,6 +69,12 @@ struct Reader:View {
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
                     .allowsHitTesting(false)
             }
+            if translating,let page=displayed,!waiting,error==nil {
+                TranslationTool(frame:page,language:style.language,rtl:rtl,controls:controls,captions:$captions)
+                    .id(page.id.uuidString+style.language.code)
+                    .padding(.top,controls ? 78:8)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+            }
             if controls {
                 VStack(spacing:0) {
                     HStack {
@@ -190,6 +84,21 @@ struct Reader:View {
                             Text(volume.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
+                        Button {
+                            translating.toggle();captions=[];scheduleHide()
+                        } label:{
+                            Text(translating ? "原文":"译").font(.headline)
+                                .frame(width:46,height:36)
+                                .background(translating ? Color.green.opacity(0.42):Color.white.opacity(0.14),in:Capsule())
+                        }
+                        .accessibilityLabel(translating ? "关闭翻译":"生肉翻译")
+                        .accessibilityIdentifier("translate")
+                        .disabled(displayed==nil || waiting)
+                        .contextMenu {
+                            Picker("原文语言",selection:$preferences.style.language) {
+                                ForEach(SourceLanguage.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                            }
+                        }
                         Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:44,height:44) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
                     }.padding(12).background(.black.opacity(0.78))
                     Spacer()
@@ -207,19 +116,13 @@ struct Reader:View {
                                 else if let seek=scrub { scrub=nil;load(Int(seek),0) }
                             }.tint(.white)
                         }
-                        HStack {
-                            Button(split ? "自动拆页":"整页"){changeSplit()}
-                            Spacer()
-                            Button(original ? "返回修复":"看原图") { original.toggle();load(volume.page,volume.part) }.disabled(quality==0)
-                            Spacer()
-                            Button(rtl ? "右滑前进":"左滑前进"){changeDirection()}
-                        }.font(.caption.weight(.medium))
+                        shortcuts
                     }.padding(18).background(.black.opacity(0.8))
                 }
                 .transition(.opacity)
             }
             if waiting && (showSpinner || displayed==nil) {
-                HStack{ProgressView();Text("正在读取第 \(requested+1) 页")}.font(.caption).padding().background(.thinMaterial,in:Capsule()).allowsHitTesting(false)
+                HStack{ProgressView();Text("正在读取第 \(max(0,requested)+1) 页")}.font(.caption).padding().background(.thinMaterial,in:Capsule()).allowsHitTesting(false)
             }
             if let notice { Text(notice).font(.callout).padding().background(.thickMaterial,in:Capsule()).allowsHitTesting(false) }
             if let error {
@@ -235,7 +138,11 @@ struct Reader:View {
         }
         .foregroundStyle(.white)
         .statusBarHidden(!controls)
-        .task { if displayed==nil { load(volume.page,volume.part) } }
+        .onGeometryChange(for:Bool.self) { geo in
+            geo.size.width>geo.size.height
+        } action:{ value in
+            wide=value
+        }
         .task(id:waiting) {
             showSpinner=false
             if waiting {do {try await Task.sleep(for:.milliseconds(180));showSpinner=true} catch {}}
@@ -252,10 +159,65 @@ struct Reader:View {
             }.presentationDetents([.large])
         }
         .onChange(of:quality) { _,_ in original=false;load(waiting ? requested:volume.page,waiting ? desiredHalf:volume.part) }
-        .onChange(of:style.overlap) { _,_ in
-            if let last,!waiting { display(last,half:volume.part) }
+        .onChange(of:wide == nil ? nil:layout) { before,after in
+            guard let after else {return}
+            guard let before else {load(volume.page,volume.part);return}
+            let flip=before.rtl != after.rtl && paired && !waiting
+            load(waiting ? requested:volume.page,waiting ? desiredHalf:(flip ? 1-volume.part:volume.part))
         }
+        .onChange(of:style.language) { _,_ in captions=[] }
         .onChange(of:style.preload) { _,_ in warmNext() }
+    }
+    private var shortcuts:some View {
+        HStack(spacing:6) {
+            Menu {
+                Picker("页面布局",selection:$preferences.style.layout) {
+                    ForEach(PageLayout.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }
+                Toggle("封面单独显示",isOn:$preferences.style.soloCover)
+                Toggle("单页模式拆分跨页",isOn:Binding(get:{split},set:{volume.split=$0}))
+            } label:{Text(style.layout == .auto ? (layout.facing ? "自动双页":"自动单页"):style.layout.rawValue)}
+            .accessibilityIdentifier("layoutMenu")
+            Spacer()
+            Menu {
+                Picker("缩放",selection:$preferences.style.fit) {
+                    ForEach(PageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }
+                Toggle("自动裁白边",isOn:$preferences.style.trim)
+            } label:{Text(style.fit.rawValue)}
+            Spacer()
+            if quality==0 {
+                Menu("AI 修复") {
+                    Button("自然"){quality=1};Button("加强"){quality=2};Button("精修"){quality=3}
+                }
+            } else {
+                Button(original ? "返回修复":"看原图") {
+                    original.toggle();load(volume.page,volume.part)
+                }.disabled(waiting)
+            }
+            Spacer()
+            Menu {
+                ForEach(ReadingDirection.allCases,id:\.self) { direction in
+                    Button(direction.rawValue) {setDirection(direction)}
+                }
+                Divider()
+                Picker("翻页方式",selection:$preferences.style.effect) {
+                    ForEach(TurnEffect.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                }
+            } label:{Text(style.direction(rtl).rawValue)}
+        }.font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+    }
+    func setDirection(_ direction:ReadingDirection) {
+        switch direction {
+        case .left,.right:
+            volume.rtl=direction == .right
+            preferences.style.axis = .horizontal
+        case .up:preferences.style.axis = .vertical
+        case .down:preferences.style.axis = .down
+        case .both:preferences.style.axis = .both
+        }
+        library.progress(volume)
+        scheduleHide()
     }
     func scheduleHide() {
         autoHide?.cancel()
@@ -266,88 +228,74 @@ struct Reader:View {
         }
     }
     func resetBook() {
-        let wasRTL=rtl
         volume.rtl=nil
         volume.split=nil
-        if let last,!waiting {show(last,index:volume.page,half:paired && wasRTL != rtl ? 1-volume.part:volume.part)}
+        library.progress(volume)
     }
     func changeDirection() {
         volume.rtl = !rtl
-        if paired { volume.part=1-volume.part }
-        if let last,!waiting {show(last,index:volume.page,half:volume.part)}
+        library.progress(volume)
     }
     func changeSplit() {
         volume.split = !split
-        if let last,!waiting { show(last,index:volume.page,half:0) }
+        library.progress(volume)
     }
     func turn(_ forward:Bool) {
         guard !waiting,error==nil else {return}
         movingForward=forward
-        if paired,let last, (forward && volume.part==0 || !forward && volume.part==1) {
-            show(last,index:volume.page,half:forward ? 1:0);return
+        guard let page=displayed else {return}
+        if paired, (forward && volume.part==0 || !forward && volume.part==1) {
+            load(volume.page,forward ? 1:0,animate:true);return
         }
-        let target=volume.page+(forward ? 1:-1)
-        if target>=0 && target<volume.count { load(target,forward ? 0:1);return }
+        let target=forward ? page.last+1:page.first-1
+        if target>=0 && target<volume.count { load(target,forward ? 0:1,animate:true);return }
         let siblings=style.autoVolume ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
         if let i=siblings.firstIndex(where:{$0.id==volume.id}),siblings.indices.contains(i+(forward ? 1:-1)) {
             prefetch?.cancel();warmTarget=nil
             volume=siblings[i+(forward ? 1:-1)]
             engine=PDFBook(volume)
-            last=nil;displayed=nil
+            displayed=nil;captions=[]
             load(forward ? 0:-1,forward ? 0:1);return
         }
-        let msg=forward ? "已读至末页":(rtl ? "已是首页，向右或向上滑动":"已是首页，向左或向上滑动")
+        let msg=forward ? "已读至末页":"已是首页"
         notice=msg
         Task {try? await Task.sleep(for:.seconds(1.8)); if notice==msg {notice=nil}}
     }
-    func load(_ index:Int,_ half:Int) {
+    func load(_ index:Int,_ half:Int,animate:Bool=false) {
         autoHide?.cancel()
         task?.cancel()
         if warmTarget != index { prefetch?.cancel() }
         warmTarget=nil
         notice=nil;error=nil;waiting=true
-        requested=max(0,index);desiredHalf=half
-        let book=engine
+        requested=index;desiredHalf=half
+        let book=engine,request=layout
         let mode=original ? 0:quality
         task=Task {
             do {
                 var n=index
                 if n<0 { let first=try await book.render(0,cover:true);n=first.total-1 }
-                let result=try await book.render(n,quality:mode)
+                let result=try await PageFrame.read(book:book,index:n,half:half,quality:mode,layout:request)
                 try Task.checkCancellation()
-                show(result,index:n,half:half)
+                animateTurn=animate
+                captions=[]
+                displayed=result
+                volume.count=result.total
+                volume.page=n
+                volume.part=result.half
+                volume.done=result.last==result.total-1 && (!result.divided || result.half==1)
+                volume.opened=Date()
+                library.progress(volume)
+                waiting=false
+                scheduleHide()
+                warmNext()
             } catch {
                 if !Task.isCancelled {self.error=error.localizedDescription;waiting=false;controls=true}
             }
         }
     }
-    func show(_ result:Rendered,index:Int,half:Int) {
-        last=result
-        volume.count=result.total;volume.page=index
-        volume.part=paired ? half:0
-        display(result,half:half)
-        volume.done=index==result.total-1 && (!paired || half==1)
-        volume.opened=Date()
-        library.progress(volume)
-        waiting=false
-        scheduleHide()
-        warmNext()
-    }
-    func display(_ result:Rendered,half:Int) {
-        var page=result.image
-        if split,let seam=result.seam,let raw=page.cgImage {
-            let mid=Int((seam*CGFloat(raw.width)).rounded())
-            let right=(half==0)==rtl
-            let extra=Int(Double(raw.width)*style.overlap/100)
-            let start=right ? max(0,mid-extra):0
-            let end=right ? raw.width:min(raw.width,mid+extra)
-            let box=CGRect(x:start,y:0,width:end-start,height:raw.height)
-            if let cropped=raw.cropping(to:box) { page=UIImage(cgImage:cropped) }
-        }
-        displayed=page
-    }
     func warmNext() {
-        let target=volume.page+(movingForward ? 1:-1)
+        guard let page=displayed else {return}
+        let target=movingForward ? page.last+1:page.first-1
         guard style.preload,!waiting,target>=0,target<volume.count else {
             prefetch?.cancel()
             warmTarget=nil

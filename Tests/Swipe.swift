@@ -21,12 +21,12 @@ final class ShelfTests:XCTestCase {
         app.launch()
         let label=app.staticTexts["pagination"]
         XCTAssertTrue(label.waitForExistence(timeout:40),app.debugDescription)
-        func check(_ expected:String,_ channels:[Bool]) {
+        func check(_ expected:String,_ channels:[Bool],_ position:Double=0.5) {
             let limit=Date().addingTimeInterval(100)
             var bytes=[UInt8](repeating:0,count:4)
             while Date()<limit {
                 if label.label.contains(expected),let img=app.screenshot().image.cgImage {
-                    let part=img.cropping(to:CGRect(x:img.width/2,y:img.height*2/5,width:4,height:4))!
+                    let part=img.cropping(to:CGRect(x:Int(Double(img.width)*position),y:img.height*2/5,width:4,height:4))!
                     bytes.withUnsafeMutableBytes { buffer in
                         let c=CGContext(data:buffer.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
                         c.draw(part,in:CGRect(x:0,y:0,width:1,height:1))
@@ -44,14 +44,22 @@ final class ShelfTests:XCTestCase {
             let p=app.coordinate(withNormalizedOffset:CGVector(dx:start,dy:0.45))
             p.press(forDuration:0.1,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:end,dy:0.45)))
         }
-        check("1 / 3",[true,false,false])
+        check("1–2 / 5",[true,false,false],0.74)
+        check("1–2 / 5",[true,false,true],0.26)
+        XCTAssertTrue(app.buttons["translate"].exists)
         let first=XCTAttachment(screenshot:app.screenshot());first.name="First";first.lifetime = .keepAlways;add(first)
         swipe(0.3,0.7)
+        check("3 / 5",[true,false,false])
+        app.buttons["next"].tap()
+        check("4 / 5",[false,true,false],0.73)
+        check("4 / 5",[false,false,true],0.27)
+        app.buttons["layoutMenu"].tap()
+        app.buttons["单页"].tap()
         check("右半页",[false,true,false])
         swipe(0.3,0.7)
         check("左半页",[false,false,true])
         app.buttons["next"].tap()
-        check("3 / 3",[true,false,true])
+        check("5 / 5",[true,false,true])
         swipe(0.7,0.3)
         check("左半页",[false,false,true])
         app.buttons["previous"].tap()
@@ -60,7 +68,9 @@ final class ShelfTests:XCTestCase {
         let done=app.buttons["optionsDone"]
         XCTAssertTrue(done.waitForExistence(timeout:20))
         let options=XCTAttachment(screenshot:app.screenshot());options.name="Options";options.lifetime = .keepAlways;add(options)
-        app.buttons["适宽"].tap()
+        let fit=app.buttons["适宽"]
+        if !fit.isHittable { app.swipeUp() }
+        fit.tap()
         done.tap()
         check("右半页",[false,true,false])
         swipe(0.3,0.7)
