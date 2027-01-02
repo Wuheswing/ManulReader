@@ -38,6 +38,18 @@ enum SourceLanguage:String,Codable,CaseIterable {
     }
 }
 
+struct RepairPicker:View {
+    @Binding var quality:Int
+    var body:some View {
+        Picker("AI 画质修复",selection:$quality) {
+            Text("关闭").tag(0)
+            Text("降噪").tag(1)
+            Text("超分高质量").tag(2)
+            Text("软线条超分高质量").tag(3)
+        }
+    }
+}
+
 struct ReadingStyle:Codable,Equatable {
     var fit=PageFit.page
     var background=PageSurround.black
@@ -49,6 +61,8 @@ struct ReadingStyle:Codable,Equatable {
     var gesture=GestureMode.both
     var layout=PageLayout.auto
     var soloCover=false
+    var boundBook=true
+    var shadowDepth=0.7
     var trim=true
     var gap=0.0
     var language=SourceLanguage.japanese
@@ -149,6 +163,10 @@ struct ReadingOptions:View {
                     ForEach(PageLayout.allCases,id:\.self){Text($0.rawValue).tag($0)}
                 }.pickerStyle(.segmented)
                 if preferences.style.layout != .single {
+                    Toggle("实体书效果",isOn:$preferences.style.boundBook)
+                    if preferences.style.boundBook {
+                        adjustment("装订阴影",value:$preferences.style.shadowDepth,range:0...1,step:0.05,unit:"%",factor:100)
+                    }
                     Toggle("封面单独显示",isOn:$preferences.style.soloCover)
                     adjustment("双页间距",value:$preferences.style.gap,range:0...32,step:2,unit:" pt")
                 }
@@ -176,13 +194,11 @@ struct ReadingOptions:View {
                 }
             }
             Section {
-                Picker("AI 画质修复",selection:$quality) {
-                    Text("关闭").tag(0);Text("自然").tag(1);Text("加强").tag(2);Text("精修").tag(3)
-                }.pickerStyle(.segmented)
+                RepairPicker(quality:$quality)
                 adjustment("降低亮度",value:$preferences.style.dim,range:0...70,step:5,unit:"%")
                 adjustment("暖色滤镜",value:$preferences.style.warmth,range:0...35,step:5,unit:"%")
             } header:{Text("AI 画质修复与护眼")}
-              footer:{Text("精修在两个尺度上修复线条和噪点，处理较慢。亮度与滤镜只影响阅读画面。")}
+              footer:{Text("降噪保留原尺寸。超分高质量适合勾线清晰的漫画，软线条超分高质量适合柔和笔触。先显示原图，处理完成后自动换成高清图。")}
             Section {
                 Picker("原文语言",selection:$preferences.style.language) {
                     ForEach(SourceLanguage.allCases,id:\.self){ Text($0.rawValue).tag($0) }
@@ -212,7 +228,7 @@ struct ReadingOptions:View {
             }
             Section {
                 Toggle("提前加载相邻页",isOn:$preferences.style.preload)
-            } footer:{Text("按翻页方向提前渲染一页。在线阅读时会额外使用流量，关闭可减少预读。")}
+            } footer:{Text("提前准备下一屏，双页时同时预读两页。在线阅读会增加流量消耗。")}
             Section {
                 Button("恢复阅读设置",role:.destructive){confirm=true}
                     .confirmationDialog("恢复全局阅读设置和\(inBook ? "本卷偏好":"默认翻页方式")？",isPresented:$confirm,titleVisibility:.visible) {

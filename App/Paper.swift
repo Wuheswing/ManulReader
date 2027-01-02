@@ -12,6 +12,8 @@ struct Paper: UIViewRepresentable {
 
     final class Surface:UIScrollView,UIScrollViewDelegate,UIGestureRecognizerDelegate {
         let canvas=UIView()
+        private let bindingArt=BindingArt()
+        private var bound:Bool {bindings.style.boundBook && bindings.frame.isSpread}
         var pictures=[UIImageView]()
         var labels=[UILabel]()
         var bindings:Paper
@@ -30,6 +32,7 @@ struct Paper: UIViewRepresentable {
             contentInsetAdjustmentBehavior = .never
             bounces=false
             addSubview(canvas)
+            bindingArt.install(in:canvas)
             let pan=UIPanGestureRecognizer(target:self,action:#selector(swipe(_:)))
             pan.maximumNumberOfTouches=1
             pan.delegate=self
@@ -50,7 +53,7 @@ struct Paper: UIViewRepresentable {
             pictures.forEach{$0.removeFromSuperview()}
             pictures=bindings.frame.images.map { image in
                 let view=UIImageView(image:image)
-                view.layer.minificationFilter = .trilinear
+                view.layer.minificationFilter = .linear
                 canvas.addSubview(view)
                 return view
             }
@@ -65,13 +68,27 @@ struct Paper: UIViewRepresentable {
             double.isEnabled=model.style.doubleZoom>1
             let changed=old.frame.id != model.frame.id
             let resize=old.style.fit != model.style.fit || old.style.margin != model.style.margin ||
-                old.style.gap != model.style.gap || old.rtl != model.rtl
+                old.style.gap != model.style.gap || old.rtl != model.rtl || old.style.boundBook != model.style.boundBook
             guard changed || resize else {
+                // Progressive AI upgrades keep the current zoom, pan and OCR geometry.
+                if old.frame.images.first !== model.frame.images.first {
+                    for i in pictures.indices {pictures[i].image=model.frame.images[i]}
+                }
+                if old.style.shadowDepth != model.style.shadowDepth {decorate()}
                 if old.captions != model.captions { layoutCaptions() }
                 return
             }
+            bindingArt.stop()
             layer.removeAnimation(forKey:"page")
             guard changed,model.animate,!resize,model.style.effect != .instant else {install();return}
+            if bound && old.frame.isSpread && !model.style.vertical &&
+                (model.style.effect == .slide || model.style.effect == .curl) {
+                let oldLeaves=bindingArt.leaves(pictures)
+                install()
+                bindingArt.flip(from:oldLeaves,to:bindingArt.leaves(pictures),towardRight:model.forward==model.rtl,
+                                duration:model.style.speed*1.45)
+                return
+            }
             if model.style.effect == .curl {
                 let options:UIView.AnimationOptions=model.forward ? .transitionCurlUp:.transitionCurlDown
                 UIView.transition(with:self,duration:model.style.speed,
@@ -99,7 +116,7 @@ struct Paper: UIViewRepresentable {
             previous=bounds.size
             setZoomScale(1,animated:false)
             let style=bindings.style
-            let margin=CGFloat(style.margin)
+            let margin=CGFloat(style.margin)+(bound ? 12:0)
             let ratios=bindings.frame.images.map{$0.size.width/max(1,$0.size.height)}
             let gap=pictures.count==2 ? CGFloat(style.gap):0
             let ratio=ratios.reduce(0,+)
@@ -129,7 +146,16 @@ struct Paper: UIViewRepresentable {
                 let start=bindings.rtl ? max(-contentInset.left,size.width-bounds.width+contentInset.right) : -contentInset.left
                 contentOffset=CGPoint(x:start,y:-contentInset.top)
             }
+            decorate()
             layoutCaptions()
+        }
+        private func decorate() {
+            let middle:CGFloat
+            if pictures.count==2 {
+                let left=pictures[0].frame.minX<pictures[1].frame.minX ? pictures[0]:pictures[1]
+                middle=left.frame.maxX+CGFloat(bindings.style.gap)/2
+            } else { middle=canvas.bounds.midX }
+            bindingArt.draw(size:canvas.bounds.size,middle:middle,enabled:bound,strength:bindings.style.shadowDepth)
         }
         func layoutCaptions() {
             labels.forEach{$0.removeFromSuperview()}
@@ -164,7 +190,7 @@ struct Paper: UIViewRepresentable {
             }
         }
         func centerImage() {
-            let margin=CGFloat(bindings.style.margin)
+            let margin=CGFloat(bindings.style.margin)+(bound ? 12:0)
             let x=max(margin,(bounds.width-contentSize.width)/2)
             let y=max(margin,(bounds.height-contentSize.height)/2)
             let inset=UIEdgeInsets(top:y,left:x,bottom:y,right:x)

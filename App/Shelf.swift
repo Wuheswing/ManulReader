@@ -15,6 +15,7 @@ struct Jacket:View {
     let book:Volume
 
     @State private var cover:UIImage?
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body:some View {
         GeometryReader { g in
             ZStack {
@@ -26,7 +27,7 @@ struct Jacket:View {
         }
         .task(id:book.id) {
             let next=try? await CoverQueue.shared.image(book)
-            if !Task.isCancelled { cover=next }
+            if !Task.isCancelled { withAnimation(reduce ? nil:.easeOut(duration:0.18)) {cover=next} }
         }
     }
 }
@@ -151,14 +152,16 @@ struct ContinueCard:View {
         let h=width*0.355
         ZStack {
             Jacket(book:book).frame(width:width/6,height:h/6).blur(radius:4).scaleEffect(7)
-            Color.black.opacity(0.46)
+            Rectangle().fill(.ultraThinMaterial)
+            LinearGradient(colors:[.white.opacity(0.12),.clear,.black.opacity(0.2)],startPoint:.topLeading,endPoint:.bottomTrailing)
+            Color.black.opacity(0.19)
             HStack(spacing:0) {
                 Button(action:open) {
                     HStack(spacing:11) {
                         Jacket(book:book).frame(width:h*0.51,height:h*0.78).clipShape(RoundedRectangle(cornerRadius:2))
                         VStack(alignment:.leading,spacing:2) {
-                            Text(book.title).font(.system(size:h*0.15,weight:.bold)).lineLimit(1)
-                            Text(book.author).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
+                            Text(book.series).font(.system(size:h*0.155,weight:.bold)).lineLimit(1)
+                            Text(book.title).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
                             HStack(spacing:4) {
                                 if book.done { Image(systemName:"checkmark.circle") }
                                 else {
@@ -175,14 +178,17 @@ struct ContinueCard:View {
                 Button(action:details){Image(systemName:"ellipsis").font(.headline).frame(width:36,height:h)}
             }
         }
-        .frame(width:width,height:h).clipShape(RoundedRectangle(cornerRadius:12))
-        .overlay(RoundedRectangle(cornerRadius:12).stroke(.white.opacity(0.1)))
+        .frame(width:width,height:h).bevel(16)
     }
 }
 
 struct Home:View {
     @EnvironmentObject var library:Library
-    @AppStorage("grid") var grid=false
+    @AppStorage("shelfStyle") var shelfStyle=ShelfStyle.initial
+    @AppStorage("shelfTint") var shelfTint=ShelfTint.mist
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Namespace private var tabMotion
+    private var move:Animation? {reduce ? nil:.spring(duration:0.32,bounce:0.12)}
     @AppStorage("recent") var recent=false
     @AppStorage("samples") var samples=true
     @State var tab=0
@@ -214,14 +220,19 @@ struct Home:View {
                             List(snapshot.sets) { group in Button(group.title){selected=group}.lineLimit(1) }
                                 .listStyle(.plain).frame(width:185)
                         }
-                        shelf(width:geo.size.width-(sidebar && wide ? 185:0))
+                        shelf(width:geo.size.width-(sidebar && wide ? 185:0)).transition(.opacity)
                     }
-                } else if tab==1 { Sources(importer:$importer) }
-                else { Preferences() }
+                } else if tab==1 { Sources(importer:$importer).transition(.opacity) }
+                else { Preferences().transition(.opacity) }
             }
             .frame(width:geo.size.width,height:geo.size.height,alignment:.top)
+            .animation(move,value:tab)
+            .animation(move,value:search)
+            .animation(move,value:sidebar)
+            .animation(move,value:shelfStyle)
+            .animation(move,value:shelfTint)
         }
-        .foregroundStyle(.white).tint(.white).background(Color.black.ignoresSafeArea())
+        .foregroundStyle(.white).tint(.white).background {ShelfBackdrop(tint:shelfTint).animation(move,value:shelfTint)}
         .task {
             if !started { started=true;if library.connected {library.scan()} }
         }
@@ -264,7 +275,8 @@ struct Home:View {
                 if wide { Button {stats=true} label:{Image(systemName:"chart.bar.fill").frame(width:40,height:40).glass()} }
                 Spacer()
                 Menu {
-                    Button(grid ? "实体书脊":"封面网格"){grid.toggle()}
+                    ShelfPicker(style:$shelfStyle,tint:$shelfTint)
+                    Divider()
                     Button(recent ? "按名称排序":"按最近阅读排序"){recent.toggle()}
                     Button("导入 PDF"){importer=true}
                     Button("同步百度网盘"){if library.connected {library.scan()} else {tab=1}}
@@ -275,17 +287,24 @@ struct Home:View {
                 if wide {Button {sidebar.toggle();tab=0} label:{Image(systemName:"sidebar.left").frame(width:47,height:34)}}
                 ForEach(0..<3,id:\.self){i in
                     Button(["书库","来源","设置"][i]){tab=i}.frame(width:wide ? 61:49,height:34)
-                        .background(tab==i ? Color.black:Color.clear,in:Capsule())
+                        .background {
+                            if tab==i {
+                                Capsule().fill(.white.opacity(0.19))
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.2),lineWidth:0.6))
+                                    .matchedGeometryEffect(id:"selected",in:tabMotion)
+                            }
+                        }
                 }
                 Button {tab=0;search.toggle();query=""} label:{Image(systemName:search ? "xmark":"magnifyingglass").frame(width:wide ? 43:34,height:34)}
-            }.padding(3).glass()
+            }.padding(4).glass()
         }.font(.system(size:wide ? 16:14,weight:.bold)).buttonStyle(.plain)
     }
     func shelf(width:CGFloat)->some View {
         let margin:CGFloat=width>700 ? width*0.039:16
-        let columns=max(2,Int(round((width-2*margin)/111)))
-        let spacing:CGFloat=4
+        let columns=max(shelfStyle == .rows ? 1:2,Int(round((width-2*margin)/shelfStyle.idealWidth)))
+        let spacing:CGFloat=shelfStyle == .spines ? 4:14
         let cell=max(44,(width-2*margin-spacing*CGFloat(columns-1))/CGFloat(columns))
+        let rowSpacing:CGFloat=shelfStyle == .spines ? cell*0.46:shelfStyle == .rows ? 10:21
         let entries=snapshot.sets
         let history=snapshot.history
         return ScrollView {
@@ -303,8 +322,8 @@ struct Home:View {
                                     selected=entries.first(where:{$0.items.contains(where:{$0.id==v.id})})
                                 })
                             }
-                        }.padding(.horizontal,18)
-                    }.buttonStyle(.plain)
+                        }.scrollTargetLayout().padding(.horizontal,18)
+                    }.scrollTargetBehavior(.viewAligned).buttonStyle(ShelfPress())
                 }
                 if !loaded { ProgressView().frame(maxWidth:.infinity).padding(40) }
                 else if entries.isEmpty {
@@ -312,24 +331,31 @@ struct Home:View {
                         Label("书库里还没有匹配的漫画",systemImage:"books.vertical")
                     } actions:{Button("添加来源"){tab=1}}.padding(.top,76)
                 }
-                LazyVGrid(columns:Array(repeating:GridItem(.fixed(cell),spacing:spacing,alignment:.bottom),count:columns),alignment:.center,spacing:cell*0.5) {
+                if !entries.isEmpty {
+                    HStack(spacing:9) {
+                        Text(search ? "搜索结果":"我的书库").font(.title3.bold())
+                        Text("\(entries.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                        Menu {
+                            ShelfPicker(style:$shelfStyle,tint:$shelfTint)
+                        } label:{
+                            Label(shelfStyle.rawValue,systemImage:shelfStyle.icon)
+                                .font(.subheadline.weight(.medium)).padding(.horizontal,13).frame(height:36).glass()
+                        }.accessibilityIdentifier("shelfStyles")
+                    }.padding(.horizontal,18).padding(.top,22)
+                }
+                LazyVGrid(columns:Array(repeating:GridItem(.fixed(cell),spacing:spacing,alignment:.bottom),count:columns),alignment:.center,spacing:rowSpacing) {
                     ForEach(Array(entries.enumerated()),id:\.element.id) { i,set in
                         Button { selected=set } label:{
-                            if grid {
-                                VStack {
-                                    Jacket(book:set.items[0]).frame(width:cell*0.88,height:cell*1.3).clipShape(RoundedRectangle(cornerRadius:5))
-                                    Text(set.title).font(.caption.bold()).lineLimit(1)
-                                }.frame(width:cell)
-                            } else { BundleStack(set:set,width:cell,index:i) }
-                        }.buttonStyle(.plain).accessibilityLabel(set.title)
+                            SeriesTile(set:set,width:cell,style:shelfStyle,index:i)
+                        }.buttonStyle(ShelfPress()).accessibilityLabel(set.title)
+                            .scrollTransition(.interactive.threshold(.visible(0.18)),axis:.vertical) { tile,phase in
+                                tile.scaleEffect(reduce || phase.isIdentity ? 1:0.975)
+                                    .opacity(reduce || phase.isIdentity ? 1:0.82)
+                            }
                     }
-                }.padding(.horizontal,margin).padding(.top,24).padding(.bottom,36)
+                }.id(shelfStyle).transition(.opacity).padding(.horizontal,margin).padding(.top,14).padding(.bottom,36)
             }
         }.refreshable {if library.connected {library.scan()} }
-    }
-}
-extension View {
-    func glass()->some View {
-        background(Color(white:0.126),in:Capsule()).overlay(Capsule().stroke(.white.opacity(0.12),lineWidth:0.8))
     }
 }

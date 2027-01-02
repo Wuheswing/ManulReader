@@ -7,17 +7,18 @@ final class ShelfTests:XCTestCase {
         app.launch()
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(5)
-        let shot=app.screenshot()
+        let shot=XCUIScreen.main.screenshot()
         let a=XCTAttachment(screenshot:shot)
         a.name="Library";a.lifetime = .keepAlways;add(a)
         try shot.pngRepresentation.write(to:FileManager.default.temporaryDirectory.appendingPathComponent("Mochi-Library.png"))
+        XCTAssertTrue(app.buttons["shelfStyles"].waitForExistence(timeout:30))
         app.swipeUp()
         app.swipeDown()
         app.terminate()
         let host="http://127.0.0.1:18772"
         app.launchEnvironment["TEST_PDF"]=host+"/comic.pdf"
         app.launchEnvironment["TEST_SIZE"]=try String(contentsOf:URL(string:host+"/size")!,encoding:.utf8)
-        app.launchArguments=["-repair","1","-rtl","YES","-split","YES"]
+        app.launchArguments=["-repair","2","-rtl","YES","-split","YES"]
         app.launch()
         let label=app.staticTexts["pagination"]
         XCTAssertTrue(label.waitForExistence(timeout:40),app.debugDescription)
@@ -25,7 +26,18 @@ final class ShelfTests:XCTestCase {
             let limit=Date().addingTimeInterval(100)
             var bytes=[UInt8](repeating:0,count:4)
             while Date()<limit {
-                if label.label.contains(expected),let img=app.screenshot().image.cgImage {
+                let shot=XCUIScreen.main.screenshot().image
+                let format=UIGraphicsImageRendererFormat()
+                format.scale=1
+                let size=CGSize(width:688,height:516)
+                let upright=UIGraphicsImageRenderer(size:size,format:format).image { context in
+                    if shot.size.width<shot.size.height {
+                        context.cgContext.translateBy(x:0,y:size.height)
+                        context.cgContext.rotate(by: -.pi/2)
+                        shot.draw(in:CGRect(x:0,y:0,width:size.height,height:size.width))
+                    } else {shot.draw(in:CGRect(origin:.zero,size:size))}
+                }
+                if label.label.contains(expected),let img=upright.cgImage {
                     let part=img.cropping(to:CGRect(x:Int(Double(img.width)*position),y:img.height*2/5,width:4,height:4))!
                     bytes.withUnsafeMutableBytes { buffer in
                         let c=CGContext(data:buffer.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
@@ -37,7 +49,7 @@ final class ShelfTests:XCTestCase {
                 }
                 Thread.sleep(forTimeInterval:0.4)
             }
-            let failure=XCTAttachment(screenshot:app.screenshot());failure.lifetime = .keepAlways;add(failure)
+            let failure=XCTAttachment(screenshot:XCUIScreen.main.screenshot());failure.lifetime = .keepAlways;add(failure)
             XCTFail("Expected \(expected) actual \(label.label) \(bytes) \(app.debugDescription.prefix(1800))")
         }
         func swipe(_ start:CGFloat,_ end:CGFloat) {
@@ -47,7 +59,7 @@ final class ShelfTests:XCTestCase {
         check("1–2 / 5",[true,false,false],0.74)
         check("1–2 / 5",[true,false,true],0.26)
         XCTAssertTrue(app.buttons["translate"].exists)
-        let first=XCTAttachment(screenshot:app.screenshot());first.name="First";first.lifetime = .keepAlways;add(first)
+        let first=XCTAttachment(screenshot:XCUIScreen.main.screenshot());first.name="First";first.lifetime = .keepAlways;add(first)
         swipe(0.3,0.7)
         check("3 / 5",[true,false,false])
         app.buttons["next"].tap()
@@ -67,7 +79,7 @@ final class ShelfTests:XCTestCase {
         app.buttons["options"].tap()
         let done=app.buttons["optionsDone"]
         XCTAssertTrue(done.waitForExistence(timeout:20))
-        let options=XCTAttachment(screenshot:app.screenshot());options.name="Options";options.lifetime = .keepAlways;add(options)
+        let options=XCTAttachment(screenshot:XCUIScreen.main.screenshot());options.name="Options";options.lifetime = .keepAlways;add(options)
         let fit=app.buttons["适宽"]
         if !fit.isHittable { app.swipeUp() }
         fit.tap()

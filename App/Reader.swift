@@ -25,8 +25,11 @@ struct Reader:View {
     @State private var autoHide:Task<Void,Never>?
     @State private var original=false
     @State private var showOptions=false
-    @State private var prefetch:Task<Void,Never>?
-    @State private var warmTarget:Int?
+    @State private var warm:PageJob?
+    @State private var active:PageJob?
+    @State private var bufferedTurn:Bool?
+    @State private var improving=false
+    @Environment(\.scenePhase) private var phase
     @State private var movingForward=true
     @State private var showSpinner=false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,7 +103,7 @@ struct Reader:View {
                             }
                         }
                         Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:44,height:44) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
-                    }.padding(12).background(.black.opacity(0.78))
+                    }.padding(12).background(.ultraThinMaterial).background(.black.opacity(0.5))
                     Spacer()
                     VStack(spacing:8) {
                         HStack {
@@ -117,7 +120,7 @@ struct Reader:View {
                             }.tint(.white)
                         }
                         shortcuts
-                    }.padding(18).background(.black.opacity(0.8))
+                    }.padding(18).background(.ultraThinMaterial).background(.black.opacity(0.5))
                 }
                 .transition(.opacity)
             }
@@ -147,7 +150,14 @@ struct Reader:View {
             showSpinner=false
             if waiting {do {try await Task.sleep(for:.milliseconds(180));showSpinner=true} catch {}}
         }
-        .onDisappear { task?.cancel();autoHide?.cancel();prefetch?.cancel() }
+        .onDisappear {task?.cancel();autoHide?.cancel();active?.cancel();warm?.cancel();library.flushProgress()}
+        .onChange(of:phase) {_,value in
+            if value != .active {library.flushProgress();warm?.cancel();warm=nil}
+            else {warmNext()}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            warm?.cancel();warm=nil
+        }
         .sheet(isPresented:$showOptions,onDismiss:{scheduleHide()}) {
             NavigationStack {
                 Form {
@@ -174,6 +184,7 @@ struct Reader:View {
                 Picker("页面布局",selection:$preferences.style.layout) {
                     ForEach(PageLayout.allCases,id:\.self){Text($0.rawValue).tag($0)}
                 }
+                Toggle("实体书效果",isOn:$preferences.style.boundBook)
                 Toggle("封面单独显示",isOn:$preferences.style.soloCover)
                 Toggle("单页模式拆分跨页",isOn:Binding(get:{split},set:{volume.split=$0}))
             } label:{Text(style.layout == .auto ? (layout.facing ? "自动双页":"自动单页"):style.layout.rawValue)}
@@ -186,14 +197,18 @@ struct Reader:View {
                 Toggle("自动裁白边",isOn:$preferences.style.trim)
             } label:{Text(style.fit.rawValue)}
             Spacer()
-            if quality==0 {
-                Menu("AI 修复") {
-                    Button("自然"){quality=1};Button("加强"){quality=2};Button("精修"){quality=3}
+            Menu {
+                RepairPicker(quality:$quality)
+                if quality>0 {
+                    Button(original ? "返回修复":"看原图") {
+                        original.toggle();load(volume.page,volume.part)
+                    }.disabled(waiting)
                 }
-            } else {
-                Button(original ? "返回修复":"看原图") {
-                    original.toggle();load(volume.page,volume.part)
-                }.disabled(waiting)
+            } label:{
+                HStack(spacing:4) {
+                    if improving { ProgressView().controlSize(.mini) }
+                    Text(original ? "原图":quality==0 ? "AI 修复":["关闭","降噪","超分","软线超分"][min(3,max(0,quality))])
+                }
             }
             Spacer()
             Menu {
@@ -241,7 +256,8 @@ struct Reader:View {
         library.progress(volume)
     }
     func turn(_ forward:Bool) {
-        guard !waiting,error==nil else {return}
+        guard error==nil else {return}
+        if waiting {if displayed != nil {bufferedTurn=forward};return}
         movingForward=forward
         guard let page=displayed else {return}
         if paired, (forward && volume.part==0 || !forward && volume.part==1) {
@@ -251,7 +267,7 @@ struct Reader:View {
         if target>=0 && target<volume.count { load(target,forward ? 0:1,animate:true);return }
         let siblings=style.autoVolume ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
         if let i=siblings.firstIndex(where:{$0.id==volume.id}),siblings.indices.contains(i+(forward ? 1:-1)) {
-            prefetch?.cancel();warmTarget=nil
+            warm?.cancel();warm=nil
             volume=siblings[i+(forward ? 1:-1)]
             engine=PDFBook(volume)
             displayed=nil;captions=[]
@@ -264,52 +280,75 @@ struct Reader:View {
     func load(_ index:Int,_ half:Int,animate:Bool=false) {
         autoHide?.cancel()
         task?.cancel()
-        if warmTarget != index { prefetch?.cancel() }
-        warmTarget=nil
-        notice=nil;error=nil;waiting=true
+        active?.cancel()
+        notice=nil;error=nil;waiting=true;improving=false;bufferedTurn=nil
         requested=index;desiredHalf=half
-        let book=engine,request=layout
         let mode=original ? 0:quality
+        let job:PageJob
+        if let warm,warm.matches(index,half,layout,mode) {
+            job=warm
+        } else {
+            warm?.cancel()
+            job=PageJob(book:engine,index:index,half:half,layout:layout,mode:mode,speculative:false)
+        }
+        warm=nil
+        active=job
         task=Task {
             do {
-                var n=index
-                if n<0 { let first=try await book.render(0,cover:true);n=first.total-1 }
-                let result=try await PageFrame.read(book:book,index:n,half:half,quality:mode,layout:request)
+                let raw=try await job.raw.value
                 try Task.checkCancellation()
+                let result=job.ready ?? raw
                 animateTurn=animate
                 captions=[]
                 displayed=result
                 volume.count=result.total
-                volume.page=n
+                volume.page=index<0 ? result.last:index
                 volume.part=result.half
                 volume.done=result.last==result.total-1 && (!result.divided || result.half==1)
                 volume.opened=Date()
                 library.progress(volume)
                 waiting=false
                 scheduleHide()
+                if let next=bufferedTurn {
+                    bufferedTurn=nil
+                    turn(next)
+                    if Task.isCancelled {return}
+                }
                 warmNext()
+                if job.ready==nil,let enhanced=job.refined {
+                    improving=true
+                    do {
+                        let high=try await enhanced.value
+                        try Task.checkCancellation()
+                        displayed=high
+                    } catch {
+                        if Task.isCancelled {return}
+                        notice="画质修复暂不可用，已显示原图"
+                    }
+                    improving=false
+                }
+                active=nil
             } catch {
-                if !Task.isCancelled {self.error=error.localizedDescription;waiting=false;controls=true}
+                if !Task.isCancelled {
+                    self.error=error.localizedDescription;waiting=false;controls=true
+                    active=nil;bufferedTurn=nil
+                }
             }
         }
     }
     func warmNext() {
-        guard let page=displayed else {return}
-        let target=movingForward ? page.last+1:page.first-1
-        guard style.preload,!waiting,target>=0,target<volume.count else {
-            prefetch?.cancel()
-            warmTarget=nil
-            return
+        guard let page=displayed,style.preload,!waiting,phase == .active else {
+            warm?.cancel();warm=nil;return
         }
-        if warmTarget==target { return }
-        prefetch?.cancel()
-        warmTarget=target
-        let book=engine,mode=original ? 0:quality
-        prefetch=Task(priority:.utility) {
-            do {
-                try await Task.sleep(for:.milliseconds(100))
-                _=try await book.render(target,quality:mode)
-            } catch { /* The foreground request handles retries and error presentation. */ }
+        let samePage=page.divided && page.half==(movingForward ? 0:1)
+        let target=samePage ? page.first:(movingForward ? page.last+1:page.first-1)
+        let part=samePage ? 1-page.half:(movingForward ? 0:1)
+        guard target>=0,target<volume.count else {
+            warm?.cancel();warm=nil;return
         }
+        let mode=original ? 0:quality
+        if warm?.matches(target,part,layout,mode)==true {return}
+        warm?.cancel()
+        warm=PageJob(book:engine,index:target,half:part,layout:layout,mode:mode,speculative:true)
     }
 }

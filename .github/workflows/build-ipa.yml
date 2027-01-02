@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash Tools/setup.sh
-      - name: Validate spread layout, trim and two-scale restoration
+      - name: Validate spread layout, trim and denoising and subpixel upscaling
         run: |
           set -eo pipefail
           xcrun swiftc App/PageGeometry.swift Tests/Layout.swift -o "$RUNNER_TEMP/check-layout"

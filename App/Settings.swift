@@ -41,6 +41,7 @@ struct Sources:View {
             } header:{Text("本地书库")} footer:{Text("导入后会在本机保存一份副本，可离线阅读。")}
         }
         .scrollContentBackground(.hidden)
+        .animation(.easeOut(duration:0.2),value:testing)
         .onAppear{path=library.root}
         .confirmationDialog("断开网盘并移除在线目录？离线副本会保留。",isPresented:$confirm,titleVisibility:.visible) {
             Button("断开",role:.destructive){library.disconnect();secret=""}
@@ -83,6 +84,7 @@ struct Volumes:View {
     let group:CollectionSet
     var open:(Volume)->Void
     @State private var removal:Volume?
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body:some View {
         NavigationStack {
             List {
@@ -118,6 +120,7 @@ struct Volumes:View {
                     }
                 }
             }
+            .animation(reduce ? nil:.smooth(duration:0.22),value:library.downloads)
             .navigationTitle("分卷目录").navigationBarTitleDisplayMode(.inline)
             .toolbar{Button("完成"){dismiss()}}
             .confirmationDialog("移除此卷的本机副本？",isPresented:Binding(get:{removal != nil},set:{_ in removal=nil}),titleVisibility:.visible){
@@ -130,18 +133,19 @@ struct Volumes:View {
 struct Preferences:View {
     @AppStorage("rtl") var rtl=true
     @AppStorage("split") var split=true
-    @AppStorage("grid") var grid=false
+    @AppStorage("shelfStyle") var shelfStyle=ShelfStyle.initial
+    @AppStorage("shelfTint") var shelfTint=ShelfTint.mist
     @AppStorage("samples") var samples=true
     @EnvironmentObject var library:Library
     var body:some View {
         Form {
-            ReadingOptions(rtl:$rtl,split:$split)
             Section("书库") {
-                Toggle("使用封面网格",isOn:$grid)
+                ShelfPicker(style:$shelfStyle,tint:$shelfTint)
                 Toggle("显示样书",isOn:$samples).onChange(of:samples){_,flag in if flag {library.resetDemo()}}
                 Text("样书是原创封面图集，用于预览书脊和翻页。导入自己的 PDF 后，书库将自动改用实际封面。").font(.footnote).foregroundStyle(.secondary)
             }
-            Section {Text("墨架 · MochiShelf 1.2").foregroundStyle(.secondary)}
+            ReadingOptions(rtl:$rtl,split:$split)
+            Section {Text("墨架 · MochiShelf 1.3").foregroundStyle(.secondary)}
         }.scrollContentBackground(.hidden).tint(.green)
     }
 }

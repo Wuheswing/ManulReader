@@ -3,69 +3,95 @@
 #include <stdlib.h>
 #include <math.h>
 #include <simd/simd.h>
+#include <dispatch/dispatch.h>
 
-// 5x5 convolution, 24 ReLUs, 1x1 regression. Reuse luminance for all color channels.
-void repairInk(uint8_t *rgba, int width, int height, float strength, int detail) {
-    float *luma = malloc(sizeof(float)*width*height);
-    if(!luma) return;
+// One 5x5 convolution. The two output heads predict the four luminance
+// residuals for a 2x2 block in reading order, with different edge profiles.
+typedef struct {
+    const uint8_t *input;
+    uint8_t *output;
+    int w,h,mode;
+    float *lum;
+    simd_float4 weights[25][8],bias[8],head[4][8];
+    float offset[4];
+} InkJob;
+
+static inline uint8_t byte(float v) {
+    return (uint8_t)fmaxf(0,fminf(255,v+.5f));
+}
+
+static void stripe(void *context,size_t block) {
+    const InkJob *job=context;
+    const int w=job->w,h=job->h,up=job->mode>1;
+    const float *lum=job->lum;
+    const int last=(int)block*32+32;
+    for(int y=(int)block*32;y<last && y<h;y++) for(int x=0;x<w;x++) {
+        const int i=y*w+x;
+        const uint8_t *pixel=job->input+4*i;
+        float shift[4]={0};
+        if(x>=2 && y>=2 && x<w-2 && y<h-2 &&
+           (lum[i-1]!=lum[i] || lum[i+1]!=lum[i] || lum[i-w]!=lum[i] || lum[i+w]!=lum[i] ||
+            lum[i-w-1]!=lum[i] || lum[i-w+1]!=lum[i] || lum[i+w-1]!=lum[i] || lum[i+w+1]!=lum[i])){
+            simd_float4 hidden[8];
+            __builtin_memcpy(hidden,job->bias,sizeof hidden);
+            for(int j=0;j<25;j++){
+                float delta=2*(lum[i+(j/5-2)*w+(j%5-2)]-lum[i]);
+                for(int k=0;k<8;k++) hidden[k]+=job->weights[j][k]*delta;
+            }
+            for(int k=0;k<8;k++) hidden[k]=simd_max(hidden[k],(simd_float4){0,0,0,0});
+            for(int s=0;s<(up?4:1);s++){
+                float adjustment=job->offset[s];
+                for(int k=0;k<8;k++) adjustment+=simd_dot(hidden[k],job->head[s][k]);
+                shift[s]=255*fminf(.55f,fmaxf(-.55f,adjustment));
+            }
+        }
+        if(!up){
+            // Limit the residual to suppress noise without forcing outlines.
+            const float clean=(lum[i-(x>0)]+lum[i+(x<w-1)]+lum[i-(y>0?w:0)]+lum[i+(y<h-1?w:0)])*.25f;
+            const float noise=255*(clean-lum[i]);
+            float blend=.36f*fmaxf(0,1-fabsf(noise)/26);
+            float d=blend*noise+(1-blend)*fmaxf(-19,fminf(19,shift[0]));
+            for(int k=0;k<3;k++) job->output[4*i+k]=byte(pixel[k]+d);
+            job->output[4*i+3]=pixel[3];
+            continue;
+        }
+        for(int s=0;s<4;s++){
+            int dx=(s&1)?(x<w-1):-(x>0);
+            int dy=(s&2)?(y<h-1?w:0):-(y>0?w:0);
+            int j=i+dx,l=i+dy,m=i+dx+dy;
+            uint8_t *dest=job->output+4*((2*y+(s>>1))*2*w+2*x+(s&1));
+            // Bilinear chroma + learned high-resolution luminance.
+            float bilinear=.1875f*(lum[j]+lum[l])+.0625f*lum[m]+.5625f*lum[i];
+            float d=shift[s]+255*(lum[i]-bilinear);
+            for(int k=0;k<3;k++){
+                float v=.5625f*pixel[k]+.1875f*(job->input[4*j+k]+job->input[4*l+k])+.0625f*job->input[4*m+k];
+                dest[k]=byte(v+d);
+            }
+            dest[3]=255;
+        }
+    }
+}
+
+int repairInk(const uint8_t *input,uint8_t *output,int width,int height,int mode) {
+    if(!input || !output || width<=0 || height<=0 || width>16384 || height>16384 ||
+       (size_t)width*height>32000000 || mode<1 || mode>3) return 0;
+    InkJob job={.input=input,.output=output,.w=width,.h=height,.mode=mode};
+    job.lum=malloc(sizeof(float)*width*height);
+    if(!job.lum) return 0;
     for(int i=0;i<width*height;i++){
-        uint8_t *rgb=rgba+4*i;
-        luma[i]=(rgb[0]*.299f+rgb[1]*.587f+rgb[2]*.114f)/255;
+        const uint8_t *rgb=input+4*i;
+        job.lum[i]=(rgb[0]*.299f+rgb[1]*.587f+rgb[2]*.114f)/255;
     }
-    simd_float4 kernels[25][6], bias[6], output[6];
-    __builtin_memcpy(kernels,inWeight,sizeof kernels);
-    __builtin_memcpy(bias,hiddenBias,sizeof bias);
-    __builtin_memcpy(output,outWeight,sizeof output);
-    // The half-size pass handles blur wider than the native 5x5 window.
-    // Store the predicted residual, not downsampled RGB, to retain screentones.
-    int w=width/2,h=height/2;
-    float *coarse=detail && w>=5 && h>=5 ? malloc(sizeof(float)*w*h) : NULL;
-    float *residual=coarse ? calloc((size_t)w*h,sizeof(float)) : NULL;
-    if(residual){
-        for(int y=0;y<h;y++) for(int x=0;x<w;x++){
-            int i=2*y*width+2*x;
-            coarse[y*w+x]=.25f*(luma[i]+luma[i+1]+luma[i+width]+luma[i+width+1]);
-        }
+    __builtin_memcpy(job.weights,inWeight,sizeof job.weights);
+    __builtin_memcpy(job.bias,hiddenBias,sizeof job.bias);
+    int start=mode==3?4:0;
+    __builtin_memcpy(job.head,&outWeight[start*32],sizeof job.head);
+    __builtin_memcpy(job.offset,&outBias[start],sizeof job.offset);
+    if(mode==1){
+        for(int k=0;k<8;k++)job.head[0][k]=(job.head[0][k]+job.head[1][k]+job.head[2][k]+job.head[3][k])*.25f;
+        job.offset[0]=(outBias[0]+outBias[1]+outBias[2]+outBias[3])*.25f;
     }
-    for(int pass=residual ? 1:0;pass>=0;pass--){
-      int cols=pass?w:width, rows=pass?h:height;
-      const float *src=pass?coarse:luma;
-      for(int y=2;y<rows-2;y++) for(int x=2;x<cols-2;x++){
-        int i=y*cols+x;
-        simd_float4 hidden[6];
-        __builtin_memcpy(hidden,bias,sizeof hidden);
-        for(int j=0;j<25;j++){
-            float delta=3*(src[i+(j/5-2)*cols+(j%5-2)]-src[i]);
-            for(int k=0;k<6;k++) hidden[k]+=kernels[j][k]*delta;
-        }
-        float adjustment=outBias[0];
-        for(int k=0;k<6;k++) adjustment+=simd_dot(simd_max(hidden[k],(simd_float4){0,0,0,0}),output[k]);
-        if(pass){ residual[i]=adjustment;continue; }
-        float correction=strength*adjustment;
-        if(residual){
-            int p=((y-1)/2)*w+(x-1)/2;
-            float fx=(x&1) ? .25f:.75f, fy=(y&1) ? .25f:.75f;
-            float a=residual[p]*(1-fx)+residual[p+1]*fx;
-            float b=residual[p+w]*(1-fx)+residual[p+w+1]*fx;
-            float broad=a*(1-fy)+b*fy;
-            float average=.25f*(src[i-1]+src[i+1]+src[i-cols]+src[i+cols]);
-            float edge=src[i]-average;
-            // Avoid amplifying grain on flat paper and halos at sharp outlines.
-            float weight=fminf(1.f,fabsf(edge)*13.f);
-            correction+=.58f*broad+.29f*edge*weight;
-            float low=fminf(fminf(src[i-1],src[i+1]),fminf(src[i-cols],src[i+cols]));
-            float high=fmaxf(fmaxf(src[i-1],src[i+1]),fmaxf(src[i-cols],src[i+cols]));
-            correction=fminf(fmaxf(high,src[i])+.045f-src[i],
-                             fmaxf(fminf(low,src[i])-.045f-src[i],correction));
-        }
-        float shift=255*fminf(.23f,fmaxf(-.23f,correction));
-        for(int k=0;k<3;k++) {
-            float value=rgba[4*i+k]+shift;
-            rgba[4*i+k]=(uint8_t)fmaxf(0,fminf(255,value+.5f));
-        }
-    }
-    }
-    free(residual);
-    free(coarse);
-    free(luma);
+    dispatch_apply_f((height+31)/32,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),&job,stripe);
+    free(job.lum);
+    return 1;
 }

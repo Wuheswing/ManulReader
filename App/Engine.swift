@@ -40,19 +40,23 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         done.signal()
     }
     // Called exclusively by PDF provider workers, never the UI thread.
-    func read(url:URL,offset:Int64,count:Int,total:Int64) throws -> Data {
+    func read(session:URLSession,url:URL,offset:Int64,count:Int,total:Int64) throws -> Data {
         let segment="\(offset)-\(offset+Int64(count)-1)"
         expected="bytes \(segment)/\(total)"
         size=count
-        let session=URLSession(configuration:.ephemeral,delegate:self,delegateQueue:nil)
-        defer { session.invalidateAndCancel() }
-        session.dataTask(with:Self.request(url,range:"bytes="+segment)).resume()
-        guard done.wait(timeout:.now()+45) == .success else { throw Issue("读取超时，点重试继续") }
+        status=0;error=nil;received=Data()
+        let job=session.dataTask(with:Self.request(url,range:"bytes="+segment))
+        job.resume()
+        guard done.wait(timeout:.now()+45) == .success else {
+            job.cancel()
+            throw Transfer.Timeout()
+        }
         if [401,403,410].contains(status) { throw LinkExpired() }
         if let error { throw error }
         guard received.count==count else { throw Issue("网盘传输中断，请重试。") }
         return received
     }
+    struct Timeout:Error {}
     struct LinkExpired:Error {}
 }
 
@@ -77,6 +81,9 @@ private final class RemoteFile {
     let token:String
     var url:URL?
     let lock=NSLock()
+    private var transfer=Transfer()
+    private lazy var session=URLSession(configuration:.ephemeral,delegate:transfer,delegateQueue:nil)
+    deinit {session.invalidateAndCancel()}
     let cache=NSCache<NSNumber,NSData>()
     var failure:Error?
     init(_ volume:Volume,token:String) {
@@ -93,9 +100,14 @@ private final class RemoteFile {
             if url==nil { url=try Address().resolve(item.fs,token:token) }
             guard let url else { throw Issue("直链不可用") }
             do {
-                let data=try Transfer().read(url:url,offset:position,count:size,total:item.bytes) as NSData
+                let data=try transfer.read(session:session,url:url,offset:position,count:size,total:item.bytes) as NSData
                 cache.setObject(data,forKey:key,cost:size)
                 return data
+            } catch is Transfer.Timeout {
+                session.invalidateAndCancel()
+                transfer=Transfer()
+                session=URLSession(configuration:.ephemeral,delegate:transfer,delegateQueue:nil)
+                throw Issue("读取超时，点重试继续")
             } catch is Transfer.LinkExpired {
                 self.url=nil
                 if attempt==1 { throw Issue("网盘拒绝访问，请在来源中更新授权。") }
@@ -166,12 +178,12 @@ final class PDFBook: @unchecked Sendable {
     }
     init(_ item:Volume) {
         self.item=item
-        cache.countLimit=3
-        cache.totalCostLimit=84*1024*1024
+        cache.countLimit=6
+        cache.totalCostLimit=96*1024*1024
     }
-    func render(_ index:Int,quality:Int=0,cover:Bool=false) async throws -> Rendered {
+    func render(_ index:Int,cover:Bool=false) async throws -> Rendered {
         try Task.checkCancellation()
-        let key=NSNumber(value:index*4+quality)
+        let key=NSNumber(value:index)
         if !cover,let hit=cache.object(forKey:key) {return hit.value}
         let request=Request()
         let result:Rendered = try await withTaskCancellationHandler(operation:{
@@ -182,7 +194,7 @@ final class PDFBook: @unchecked Sendable {
                         continuation.resume(returning:hit.value);return
                     }
                     do {
-                        let page=try autoreleasepool { try draw(index,quality,cover,request) }
+                        let page=try autoreleasepool { try draw(index,cover,request) }
                         if let failure=stream?.failure { throw failure }
                         if !cover,let image=page.image.cgImage {
                             cache.setObject(Entry(page),forKey:key,cost:image.bytesPerRow*image.height)
@@ -200,10 +212,10 @@ final class PDFBook: @unchecked Sendable {
         try Task.checkCancellation()
         return result
     }
-    private func draw(_ index:Int,_ quality:Int,_ cover:Bool,_ request:Request) throws -> Rendered {
+    private func draw(_ index:Int,_ cover:Bool,_ request:Request) throws -> Rendered {
         if item.origin == .sample {
             let art=try Samples.page(item,index)
-            return Rendered(image:quality>0 ? try Self.improve(art,quality) : art,total:6,seam:art.size.width>art.size.height ? 0.5:nil)
+            return Rendered(image:art,total:6,seam:art.size.width>art.size.height ? 0.5:nil)
         }
         if doc==nil {
             if let stream {
@@ -225,7 +237,14 @@ final class PDFBook: @unchecked Sendable {
         cg.setFillColor(red:1,green:1,blue:1,alpha:1)
         cg.fill(rect)
         cg.saveGState()
-        cg.concatenate(page.getDrawingTransform(.cropBox,rect:rect,rotate:0,preserveAspectRatio:true))
+        // Some providers return a transform that centers a smaller crop box
+        // inside the requested bitmap. Normalize the transformed box explicitly.
+        let transform=page.getDrawingTransform(.cropBox,rect:rect,rotate:0,preserveAspectRatio:true)
+        let mapped=box.applying(transform).standardized
+        guard mapped.width>0,mapped.height>0,mapped.width.isFinite,mapped.height.isFinite else {throw Issue("页面变换无效")}
+        cg.scaleBy(x:rect.width/mapped.width,y:rect.height/mapped.height)
+        cg.translateBy(x:-mapped.minX,y:-mapped.minY)
+        cg.concatenate(transform)
         cg.drawPDFPage(page)
         cg.restoreGState()
         if request.isCancelled { throw CancellationError() }
@@ -233,24 +252,12 @@ final class PDFBook: @unchecked Sendable {
         let crop=cover ? nil:cg.data.map {
             PageGeometry.content($0.assumingMemoryBound(to:UInt8.self),width:cg.width,height:cg.height,strideBytes:cg.bytesPerRow)
         }
-        if quality>0 { Self.filter(cg,quality) }
         guard let image=cg.makeImage() else { throw Issue("无法绘制页面") }
         return Rendered(image:UIImage(cgImage:image),total:pdf.numberOfPages,seam:seam,content:crop)
     }
-    private static func bitmap(_ size:CGSize) throws -> CGContext {
+    static func bitmap(_ size:CGSize) throws -> CGContext {
         guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:Int(size.width)*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { throw Issue("页面过大，内存不足") }
         return cg
-    }
-    private static func filter(_ cg:CGContext,_ quality:Int) {
-        guard let pixels=cg.data else { return }
-        repairInk(pixels.assumingMemoryBound(to:UInt8.self),Int32(cg.width),Int32(cg.height),quality==1 ? 0.7 : 1.15,quality>=3 ? 1:0)
-    }
-    private static func improve(_ image:UIImage,_ quality:Int) throws -> UIImage {
-        guard let raw=image.cgImage else { return image }
-        let cg=try bitmap(CGSize(width:raw.width,height:raw.height))
-        cg.draw(raw,in:CGRect(x:0,y:0,width:raw.width,height:raw.height))
-        filter(cg,quality)
-        return cg.makeImage().map{UIImage(cgImage:$0)} ?? image
     }
     private static func gutter(_ cg:CGContext) -> CGFloat {
         guard let p=cg.data?.assumingMemoryBound(to:UInt8.self),cg.width>=30 else { return 0.5 }

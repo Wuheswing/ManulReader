@@ -2,7 +2,11 @@ import SwiftUI
 import PDFKit
 
 @MainActor final class Library:ObservableObject {
-    @Published var items:[Volume]=[] { didSet { revision &+= 1 } }
+    private(set) var items:[Volume]=[] {
+        willSet { if current==nil {objectWillChange.send()} }
+        didSet { revision &+= 1 }
+    }
+    private var deferredProgress:Task<Void,Never>?
     private(set) var revision=0
     private let writer=DispatchQueue(label:"ink.catalog",qos:.utility)
     private var pendingWrite:DispatchWorkItem?
@@ -29,6 +33,7 @@ import PDFKit
         #endif
     }
     func save() {
+        deferredProgress?.cancel();deferredProgress=nil
         pendingWrite?.cancel()
         let snapshot=items
         let write=DispatchWorkItem { [weak self] in
@@ -59,7 +64,14 @@ import PDFKit
         updated.split=volume.split
         updated.rtl=volume.rtl
         items[i]=updated
-        save()
+        deferredProgress?.cancel()
+        deferredProgress=Task { [weak self] in
+            do {try await Task.sleep(for:.milliseconds(450))} catch {return}
+            self?.save()
+        }
+    }
+    func flushProgress() {
+        if deferredProgress != nil {save()}
     }
     func addLocal(_ urls:[URL]) async {
         for url in urls {
