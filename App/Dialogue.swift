@@ -117,6 +117,7 @@ struct TranslationTool:View {
                 .background(.black.opacity(0.82),in:Capsule())
             }
         }
+        .foregroundStyle(.white).tint(.white)
         .task(id:retry) {
             do {
                 status="正在识别文字"

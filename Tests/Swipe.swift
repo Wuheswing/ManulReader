@@ -65,7 +65,26 @@ final class ShelfTests:XCTestCase {
         app.buttons["next"].tap()
         check("4 / 5",[false,true,false],0.73)
         check("4 / 5",[false,false,true],0.27)
+        let center=app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.54))
+        let close=app.buttons["closeReader"]
+        let optionsButton=app.buttons["options"]
+        let done=app.buttons["optionsDone"]
+        for _ in 0..<2 {
+            center.tap()
+            let hidden=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:close)
+            XCTAssertEqual(XCTWaiter.wait(for:[hidden],timeout:8),.completed)
+            center.tap()
+            XCTAssertTrue(close.waitForExistence(timeout:10))
+            XCTAssertTrue(optionsButton.waitForExistence(timeout:10))
+            // The edge of the visible button must work as well as its glyph.
+            optionsButton.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:0.5)).tap()
+            XCTAssertTrue(done.waitForExistence(timeout:15))
+            done.tap()
+            XCTAssertTrue(close.waitForExistence(timeout:10))
+        }
+        print("PASS repeated toolbar reveal and settings")
         app.buttons["expandTools"].tap()
+        XCTAssertTrue(app.buttons["layoutMenu"].waitForExistence(timeout:15))
         app.buttons["layoutMenu"].tap()
         app.buttons["单页"].tap()
         check("右半页",[false,true,false])
@@ -77,8 +96,7 @@ final class ShelfTests:XCTestCase {
         check("左半页",[false,false,true])
         app.buttons["previous"].tap()
         check("右半页",[false,true,false])
-        app.buttons["options"].tap()
-        let done=app.buttons["optionsDone"]
+        optionsButton.tap()
         XCTAssertTrue(done.waitForExistence(timeout:20))
         let options=XCTAttachment(screenshot:XCUIScreen.main.screenshot());options.name="Options";options.lifetime = .keepAlways;add(options)
         let fit=app.buttons["适宽"]
@@ -88,5 +106,8 @@ final class ShelfTests:XCTestCase {
         check("右半页",[false,true,false])
         swipe(0.3,0.7)
         check("左半页",[false,false,true])
+        close.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:0.28)).tap()
+        XCTAssertTrue(app.buttons["shelfStyles"].waitForExistence(timeout:20))
+        print("PASS return to library")
     }
 }

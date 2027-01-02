@@ -192,10 +192,13 @@ struct ReadingOptions:View {
             Section("画面适配") {
                 Toggle("自动裁白边并放大",isOn:$preferences.style.trim)
                 Picker("缩放方式",selection:$preferences.style.fit) {
-                    ForEach(PageFit.allCases,id:\.self){Text($0 == .fill ? "全屏":$0.rawValue).tag($0)}
+                    ForEach(PageFit.allCases,id:\.self){Text($0 == .fill ? "自适应":$0.rawValue).tag($0)}
                 }.pickerStyle(.segmented)
                 if preferences.style.fit == .fill {
-                    Text("自适应全屏保持原比例，旋转或调整窗口时自动铺满。拖动可查看超出屏幕的边缘，选择整页可一次看全。").font(.footnote).foregroundStyle(.secondary)
+                    Text("自适应会按原比例完整显示单页或双页，尽量放大到屏幕边缘。双击或双指放大后可拖动查看细节。").font(.footnote).foregroundStyle(.secondary)
+                }
+                if preferences.style.fit == .width || preferences.style.fit == .height {
+                    Text("适宽或适高可能超出屏幕，选择自适应即可完整显示。").font(.footnote).foregroundStyle(.secondary)
                 }
                 if preferences.style.fit != .fill {adjustment("页面边距",value:$preferences.style.margin,range:0...48,step:2,unit:" pt")}
                 if split { adjustment("中缝保留",value:$preferences.style.overlap,range:0...8,step:1,unit:"%") }

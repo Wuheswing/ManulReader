@@ -28,21 +28,19 @@ struct LayoutTests {
             }
         }
         print("PASS thumbnail seek")
-        for viewport in [CGSize(width:1180,height:820),CGSize(width:820,height:1180),CGSize(width:320,height:600),CGSize(width:800,height:639)] {
-            for ratio in [CGFloat(0.4),0.7,1,1.35,1.6,2.1] {
+        for viewport in [CGSize(width:1040,height:720),CGSize(width:1180,height:820),CGSize(width:820,height:1180),CGSize(width:320,height:600),CGSize(width:800,height:639)] {
+            for ratio in [CGFloat(0.4),0.7,1,1.26,1.35,1.6,2.1] {
                 for gap in [CGFloat(0),12,32] {
-                    let height=PageGeometry.fillHeight(viewport:viewport,ratio:ratio,gap:gap)
-                    let size=CGSize(width:height*ratio+gap,height:height)
-                    precondition(size.width+0.001>=viewport.width && size.height>=viewport.height)
-                    for rtl in [true,false] {
-                        let point=PageGeometry.fillOffset(content:size,viewport:viewport,rtl:rtl)
-                        precondition(point.x>=0 && point.y>=0)
-                        precondition(point.x+viewport.width<=size.width+0.001 && point.y+viewport.height<=size.height+0.001)
-                    }
+                    let size=PageGeometry.adaptiveSize(viewport:viewport,ratio:ratio,gap:gap)
+                    precondition(size.width<=viewport.width && size.height<=viewport.height)
+                    precondition(size.width==viewport.width || size.height==viewport.height)
+                    precondition(abs((size.width-gap)/size.height-ratio)<0.00001)
+                    let x=(viewport.width-size.width)/2,y=(viewport.height-size.height)/2
+                    precondition(x>=0 && y>=0 && x+size.width<=viewport.width+0.001 && y+size.height<=viewport.height+0.001)
                 }
             }
         }
-        print("PASS adaptive full screen on landscape, portrait and split view")
+        print("PASS complete uncropped single and facing pages on landscape, portrait and split view")
         let white=[UInt8](repeating:255,count:400*500*4)
         let full=CGRect(x:0,y:0,width:400,height:500)
         func bounds(_ pixels:[UInt8])->CGRect {

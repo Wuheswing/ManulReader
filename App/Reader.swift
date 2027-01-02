@@ -25,6 +25,7 @@ struct Reader:View {
     @State private var autoHide:Task<Void,Never>?
     @State private var original=false
     @State private var showOptions=false
+    @State private var exitAfterOptions=false
     @State private var warm:PageJob?
     @State private var active:PageJob?
     @State private var bufferedTurn:Bool?
@@ -56,13 +57,14 @@ struct Reader:View {
     }
     var body:some View {
         ZStack {
-            style.background.color.ignoresSafeArea()
+            style.background.color.ignoresSafeArea().zIndex(-2).allowsHitTesting(false)
             if let displayed {
                 Paper(frame:displayed,captions:translating ? captions:[],style:style,
                       animate:animateTurn && !reduceMotion,forward:movingForward,turn:turn,rtl:rtl,toggle:{
-                    withAnimation(.easeOut(duration:0.18)){controls.toggle()}
-                    if controls { scheduleHide() } else {expanded=false;scrub=nil}
-                }).ignoresSafeArea()
+                    autoHide?.cancel()
+                    controls.toggle()
+                    if controls {scheduleHide()} else {expanded=false;scrub=nil}
+                }).ignoresSafeArea().zIndex(-1)
             }
             if style.warmth>0 {Color.orange.opacity(style.warmth/100).ignoresSafeArea().allowsHitTesting(false)}
             if style.dim>0 {Color.black.opacity(style.dim/100).ignoresSafeArea().allowsHitTesting(false)}
@@ -75,13 +77,10 @@ struct Reader:View {
             if translating,let page=displayed,!waiting,error==nil {
                 TranslationTool(frame:page,language:style.language,rtl:rtl,controls:controls,captions:$captions)
                     .id(page.id.uuidString+style.language.code)
-                    .padding(.top,controls ? 78:8)
+                    .padding(.top,controls ? 92:8)
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             }
-            if controls {
-                if style.floating { floatingControls.transition(.opacity) }
-                else { classicControls.environment(\.colorScheme,.dark) }
-            }
+
             if waiting && (showSpinner || displayed==nil) {
                 HStack{ProgressView();Text("正在读取第 \(max(0,requested)+1) 页")}.font(.caption).padding().background(.thinMaterial,in:Capsule()).allowsHitTesting(false)
             }
@@ -90,17 +89,32 @@ struct Reader:View {
                 VStack(spacing:16) {
                     Text(error).multilineTextAlignment(.center)
                     HStack {
-                        Button("返回"){dismiss()}
+                        Button("返回"){closeReader()}
                         Button("首页"){load(0,0)}
                         Button("重试"){load(requested,desiredHalf)}
                     }.buttonStyle(.borderedProminent).tint(.indigo)
                 }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:22)).padding()
             }
         }
+        .overlay {
+            // Keep the control hierarchy independent of PDF swaps and page transitions.
+            ZStack {
+                if style.floating { floatingControls }
+                else { classicControls.environment(\.colorScheme,.dark) }
+            }
+            .buttonStyle(ReaderButtonStyle { pressed in
+                if pressed {autoHide?.cancel()} else {scheduleHide()}
+            })
+            .opacity(controls ? 1:0)
+            .animation(reduceMotion ? nil:.easeOut(duration:0.13),value:controls)
+            .allowsHitTesting(controls)
+            .accessibilityHidden(!controls)
+        }
+        .accessibilityAction(.escape) { closeReader() }
         .foregroundStyle(.primary)
         .statusBarHidden(!controls)
         .onGeometryChange(for:Bool.self) { geo in
-            geo.size.width>geo.size.height
+            geo.size.width+geo.safeAreaInsets.leading+geo.safeAreaInsets.trailing > geo.size.height+geo.safeAreaInsets.top+geo.safeAreaInsets.bottom
         } action:{ value in
             wide=value
         }
@@ -127,14 +141,23 @@ struct Reader:View {
                     .toolbar {Button("完成"){showMarks=false}}
             }.presentationDetents([.medium,.large])
         }
-        .sheet(isPresented:$showOptions,onDismiss:{scheduleHide()}) {
+        .sheet(isPresented:$showOptions,onDismiss:{
+            if exitAfterOptions {closeReader()} else {scheduleHide()}
+        }) {
             NavigationStack {
                 Form {
                     ReadingOptions(rtl:Binding(get:{rtl},set:{value in if value != rtl {changeDirection()}}),
                                    split:Binding(get:{split},set:{value in if value != split {changeSplit()}}),
                                    inBook:true,resetBook:resetBook)
                 }.tint(.green).navigationTitle("阅读设置").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成"){showOptions=false}.accessibilityIdentifier("optionsDone") }
+                .toolbar {
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button("返回书库"){exitAfterOptions=true;showOptions=false}
+                    }
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("完成"){showOptions=false}.accessibilityIdentifier("optionsDone")
+                    }
+                }
             }.presentationDetents([.large])
         }
         .onChange(of:quality) { _,_ in original=false;load(waiting ? requested:volume.page,waiting ? desiredHalf:volume.part) }
@@ -148,6 +171,15 @@ struct Reader:View {
         .onChange(of:style.language) { _,_ in captions=[] }
         .onChange(of:style.preload) { _,_ in warmNext() }
     }
+    private func closeReader() {
+        autoHide?.cancel()
+        task?.cancel()
+        active?.cancel()
+        warm?.cancel()
+        library.flushProgress()
+        if library.current != nil {library.current=nil} else {dismiss()}
+    }
+
     @State private var expanded=false
     @State private var showMarks=false
     @State private var locked=false
@@ -155,14 +187,14 @@ struct Reader:View {
     private var classicControls:some View {
         VStack(spacing:0) {
             HStack {
-                Button { dismiss() } label: { Image(systemName:"chevron.backward").frame(width:40,height:44) }
+                Button { closeReader() } label: { Image(systemName:"chevron.backward").frame(width:48,height:48).contentShape(Rectangle()) }.accessibilityLabel("关闭阅读").accessibilityIdentifier("closeReader")
                 VStack(alignment:.leading,spacing:3) {
                     Text(volume.series).font(.headline).lineLimit(1)
                     Text(volume.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 translationButton
-                Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:44,height:44) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
+                Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:48,height:48).contentShape(Rectangle()) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
             }.padding(12).background(.ultraThinMaterial).background(.black.opacity(0.5))
             Spacer()
             VStack(spacing:8) {
@@ -182,23 +214,23 @@ struct Reader:View {
                 shortcuts
             }.padding(18).background(.ultraThinMaterial).background(.black.opacity(0.5))
         }
-        .transition(.opacity)
     }
     private var floatingControls:some View {
         GeometryReader { g in
-            let short=g.size.height<405
+            let short=g.size.height<460
             VStack(spacing:8) {
                 HStack {
-                    Button {dismiss()} label:{
-                        Image(systemName:"xmark").font(.headline.bold()).frame(width:45,height:45).glass()
-                    }.accessibilityLabel("关闭阅读")
+                    Button {closeReader()} label:{
+                        Image(systemName:"xmark").font(.title3.bold()).frame(width:50,height:50)
+                            .readerGlass().contentShape(Rectangle())
+                    }.accessibilityLabel("关闭阅读").accessibilityIdentifier("closeReader")
                     Spacer()
                     Button {
                         withAnimation(reduceMotion ? nil:.easeOut(duration:0.18)){expanded.toggle()}
                         scheduleHide()
                     } label:{
                         Text(volume.title).font(.headline).lineLimit(1).truncationMode(.middle)
-                            .padding(.horizontal,20).frame(height:44).glass()
+                            .padding(.horizontal,20).frame(height:46).readerGlass().contentShape(Rectangle())
                     }.accessibilityIdentifier("expandTools").accessibilityHint("展开或收起布局和画质选项")
                     Spacer()
                     Button {autoHide?.cancel();showMarks=true} label:{
@@ -206,33 +238,33 @@ struct Reader:View {
                             Circle().fill(Color.primary.opacity(0.08))
                             if volume.origin == .test { Image(systemName:"book") }
                             else { Jacket(book:volume).clipShape(Circle()).padding(4) }
-                        }.frame(width:45,height:45).glass()
-                    }.accessibilityLabel("本卷书签")
+                        }.frame(width:50,height:50).readerGlass().contentShape(Rectangle())
+                    }.accessibilityLabel("本卷书签").accessibilityIdentifier("bookmarkList")
                 }
                 HStack {
                     Spacer()
                     Text(scrub.map{"\(Int($0)+1) / \(volume.count) 页"} ?? pageText+" 页")
                         .font(.subheadline.monospacedDigit().bold()).padding(.horizontal,13).frame(height:33)
-                        .glass().accessibilityIdentifier("pagination")
+                        .readerGlass().accessibilityIdentifier("pagination").allowsHitTesting(false)
                 }
                 Spacer(minLength:0)
                 HStack {
                     Spacer()
-                    if short {HStack(spacing:0){rail}.glass()}
-                    else {VStack(spacing:0){rail}.glass()}
+                    if short {HStack(spacing:0){rail}.readerGlass()}
+                    else {VStack(spacing:0){rail}.readerGlass()}
                 }
                 if expanded {
-                    shortcuts.padding(.horizontal,16).frame(maxWidth:620,minHeight:44).glass()
+                    shortcuts.padding(.horizontal,16).frame(maxWidth:620,minHeight:44).readerGlass()
                         .transition(.opacity.combined(with:.move(edge:.bottom)))
                 }
                 if let page=displayed {
                     ReaderStrip(engine:engine,total:page.total,first:page.first,last:page.last,rtl:rtl,
-                                scrub:$scrub,pause:{autoHide?.cancel()},seek:{load($0,0)},turn:turn)
+                                visible:controls,scrub:$scrub,pause:{autoHide?.cancel()},seek:{load($0,0)},turn:turn)
                 }
             }.padding(.horizontal,14).padding(.vertical,short ? 2:10)
                 .frame(width:g.size.width,height:g.size.height,alignment:.top)
         }
-        .buttonStyle(.plain).foregroundStyle(scheme == .light ? Color.black:Color.white)
+        .foregroundStyle(scheme == .light ? Color.black:Color.white)
         .tint(scheme == .light ? Color.black:Color.white)
     }
 
@@ -243,18 +275,18 @@ struct Reader:View {
             scheduleHide()
         } label:{
             Image(systemName:marked ? "bookmark.fill":"bookmark")
-                .foregroundStyle(marked ? Color.pink:Color.primary).frame(width:46,height:44)
-        }.accessibilityLabel(marked ? "移除书签":"添加书签").disabled(waiting || displayed==nil)
+                .foregroundStyle(marked ? Color.pink:Color.primary).frame(width:50,height:48).contentShape(Rectangle())
+        }.accessibilityIdentifier("toggleMark").accessibilityLabel(marked ? "移除书签":"添加书签").disabled(waiting || displayed==nil)
         Button {
             locked.toggle()
             ReaderDelegate.lock(locked)
             scheduleHide()
         } label:{
-            Image(systemName:locked ? "lock.rotation":"lock.open.rotation").frame(width:46,height:44)
+            Image(systemName:locked ? "lock.rotation":"lock.open.rotation").frame(width:50,height:48).contentShape(Rectangle())
         }.accessibilityLabel(locked ? "解除方向锁定":"锁定阅读方向")
         translationButton
         Button {autoHide?.cancel();showOptions=true} label:{
-            Image(systemName:"slider.horizontal.3").frame(width:46,height:44)
+            Image(systemName:"slider.horizontal.3").frame(width:50,height:48).contentShape(Rectangle())
         }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
     }
     private var translationButton:some View {
@@ -262,7 +294,7 @@ struct Reader:View {
             translating.toggle();captions=[];scheduleHide()
         } label:{
             Text(translating ? "原文":"译").font(.headline)
-                .frame(width:46,height:36)
+                .frame(width:50,height:48).contentShape(Rectangle())
                 .background(translating ? Color.green.opacity(0.42):Color.white.opacity(0.14),in:Capsule())
         }
         .accessibilityLabel(translating ? "关闭翻译":"生肉翻译")
@@ -283,7 +315,7 @@ struct Reader:View {
                 Toggle("实体书效果",isOn:$preferences.style.boundBook)
                 Toggle("封面单独显示",isOn:$preferences.style.soloCover)
                 Toggle("单页模式拆分跨页",isOn:Binding(get:{split},set:{volume.split=$0}))
-            } label:{Text(style.layout == .auto ? (layout.facing ? "自动双页":"自动单页"):style.layout.rawValue)}
+            } label:{Text(style.layout == .auto ? (layout.facing ? "自动双页":"自动单页"):style.layout.rawValue).shortcutTarget()}
             .accessibilityIdentifier("layoutMenu")
             Spacer()
             Menu {
@@ -291,7 +323,7 @@ struct Reader:View {
                     ForEach(PageFit.allCases,id:\.self){Text($0 == .fill ? "自适应全屏":$0.rawValue).tag($0)}
                 }
                 Toggle("自动裁白边",isOn:$preferences.style.trim)
-            } label:{Text(style.fit == .fill ? "全屏":style.fit.rawValue)}
+            } label:{Text(style.fit == .fill ? "自适应":style.fit.rawValue).shortcutTarget()}
             Spacer()
             Menu {
                 RepairPicker(quality:$quality)
@@ -304,7 +336,7 @@ struct Reader:View {
                 HStack(spacing:4) {
                     if improving { ProgressView().controlSize(.mini) }
                     Text(original ? "原图":quality==0 ? "AI 修复":["关闭","降噪","超分","软线超分"][min(3,max(0,quality))])
-                }
+                }.shortcutTarget()
             }
             Spacer()
             Menu {
@@ -315,7 +347,7 @@ struct Reader:View {
                 Picker("翻页方式",selection:$preferences.style.effect) {
                     ForEach(TurnEffect.allCases,id:\.self){Text($0.rawValue).tag($0)}
                 }
-            } label:{Text(style.direction(rtl).rawValue)}
+            } label:{Text(style.direction(rtl).rawValue).shortcutTarget()}
         }.font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
     }
     func setDirection(_ direction:ReadingDirection) {
@@ -332,10 +364,11 @@ struct Reader:View {
     }
     func scheduleHide() {
         autoHide?.cancel()
-        guard !showMarks,!expanded,scrub==nil,!showOptions,!waiting,volume.origin != .test,style.hideDelay>0 else {return}
+        guard controls,!showMarks,!expanded,scrub==nil,!showOptions,!waiting,volume.origin != .test,style.hideDelay>0 else {return}
         autoHide=Task {
             do { try await Task.sleep(for:.seconds(style.hideDelay)) } catch { return }
-            if !showOptions && !showMarks && !expanded && scrub==nil && error==nil { withAnimation{controls=false} }
+            guard !Task.isCancelled,controls,!waiting,!showOptions,!showMarks,!expanded,scrub==nil,error==nil else {return}
+            controls=false
         }
     }
     func resetBook() {

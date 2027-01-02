@@ -7,12 +7,15 @@ enum PageGeometry {
         let fraction=Double(max(0,min(index,total-1)))/Double(total-1)
         return Int((fraction*Double(cells-1)).rounded())
     }
-    static func fillHeight(viewport:CGSize,ratio:CGFloat,gap:CGFloat)->CGFloat {
-        max(viewport.height,(viewport.width-gap)/max(0.00001,ratio))
-    }
-    static func fillOffset(content:CGSize,viewport:CGSize,rtl:Bool)->CGPoint {
-        let x=max(0,content.width-viewport.width),y=max(0,content.height-viewport.height)
-        return CGPoint(x:x<=viewport.width*0.12 ? x/2:(rtl ? x:0),y:y<=viewport.height*0.12 ? y/2:0)
+    // Fit the complete trimmed scan (or pair) into the window. The gutter
+    // occupies points in the viewport and must not be scaled with the scans.
+    static func adaptiveSize(viewport:CGSize,ratio:CGFloat,gap:CGFloat)->CGSize {
+        guard viewport.width>gap,viewport.height>0,ratio.isFinite,ratio>0 else {return .zero}
+        let width=viewport.width-gap
+        if width/ratio<=viewport.height {
+            return CGSize(width:viewport.width,height:width/ratio)
+        }
+        return CGSize(width:min(viewport.width,viewport.height*ratio+gap),height:viewport.height)
     }
 
     // Fixed PDF page pairs keep back, forward, seeking and rotation reversible.

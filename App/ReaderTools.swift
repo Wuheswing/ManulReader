@@ -93,12 +93,38 @@ struct BookmarkList:View {
     }
 }
 
+// The backdrop must never own the touch. A bar can contain several
+// independent buttons and the scrubber has a drag recognizer of its own.
+extension View {
+    func readerGlass()->some View {
+        background {
+            Capsule().fill(.regularMaterial)
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.12),lineWidth:0.7))
+                .shadow(color:.black.opacity(0.12),radius:6,y:2)
+                .allowsHitTesting(false)
+        }
+    }
+    func shortcutTarget()->some View {
+        frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+    }
+}
+
+struct ReaderButtonStyle:ButtonStyle {
+    let pressing:(Bool)->Void
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label.contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.58:1)
+            .onChange(of:configuration.isPressed) { _,pressed in pressing(pressed) }
+    }
+}
+
 struct ReaderStrip:View {
     let engine:PDFBook
     let total:Int
     let first:Int
     let last:Int
     let rtl:Bool
+    let visible:Bool
     @Binding var scrub:Double?
     let pause:()->Void
     let seek:(Int)->Void
@@ -112,25 +138,27 @@ struct ReaderStrip:View {
                 let count=max(1,min(total,Int(width/25)))
                 let current=scrub.map{Int($0)} ?? first
                 let focus=PageGeometry.slot(current,total:total,cells:count)
-                HStack(spacing:1) {
-                    ForEach(0..<count,id:\.self) { i in
-                        let position=rtl ? count-i-1:i
-                        let index=position==focus ? current:PageGeometry.slot(position,total:count,cells:total)
-                        let selected=position==focus || (scrub==nil && index==last)
-                        PageMiniature(engine:engine,index:index,focus:current,selected:selected,dragging:scrub != nil)
-                            .frame(maxWidth:.infinity).frame(height:selected ? 48:38)
-                    }
-                }.frame(width:width,height:50)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance:0).onChanged { drag in
-                        if scrub==nil {pause()}
-                        let x=max(0,min(1,drag.location.x/width))
-                        let fraction=rtl ? 1-x:x
-                        if count==total {scrub=Double(min(total-1,Int(fraction*CGFloat(total))))}
-                        else {scrub=Double((fraction*CGFloat(total-1)).rounded())}
-                    }.onEnded { _ in
-                        if let scrub {self.scrub=nil;seek(Int(scrub))}
-                    })
+                if visible {
+                    HStack(spacing:1) {
+                        ForEach(0..<count,id:\.self) { i in
+                            let position=rtl ? count-i-1:i
+                            let index=position==focus ? current:PageGeometry.slot(position,total:count,cells:total)
+                            let selected=position==focus || (scrub==nil && index==last)
+                            PageMiniature(engine:engine,index:index,focus:current,selected:selected,dragging:scrub != nil)
+                                .frame(maxWidth:.infinity).frame(height:selected ? 48:38)
+                        }
+                    }.frame(width:width,height:50)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:0).onChanged { drag in
+                            if scrub==nil {pause()}
+                            let x=max(0,min(1,drag.location.x/width))
+                            let fraction=rtl ? 1-x:x
+                            if count==total {scrub=Double(min(total-1,Int(fraction*CGFloat(total))))}
+                            else {scrub=Double((fraction*CGFloat(total-1)).rounded())}
+                        }.onEnded { _ in
+                            if let scrub {self.scrub=nil;seek(Int(scrub))}
+                        })
+                }
             }.frame(height:50)
                 .accessibilityElement(children:.ignore)
                 .accessibilityLabel("阅读进度")
@@ -138,12 +166,12 @@ struct ReaderStrip:View {
                 .accessibilityAdjustableAction { direction in turn(direction == .increment) }
             arrow(!rtl)
         }.padding(.horizontal,3).padding(.vertical,2)
-            .frame(maxWidth:min(CGFloat(total)*37+90,640)).glass()
+            .frame(maxWidth:min(CGFloat(total)*37+90,640)).readerGlass()
     }
     private func arrow(_ forward:Bool)->some View {
         Button {turn(forward)} label:{
             Image(systemName:forward==rtl ? "chevron.left":"chevron.right")
-                .font(.footnote.bold()).frame(width:41,height:46).contentShape(Rectangle())
+                .font(.footnote.bold()).frame(width:44,height:46).contentShape(Rectangle())
         }.accessibilityLabel(forward ? "下一页":"上一页")
             .accessibilityIdentifier(forward ? "next":"previous")
     }

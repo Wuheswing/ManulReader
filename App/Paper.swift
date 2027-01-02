@@ -122,14 +122,14 @@ struct Paper: UIViewRepresentable {
             let ratio=ratios.reduce(0,+)
             let w=max(1,bounds.width-2*margin-gap)/ratio
             let h=max(1,bounds.height-2*margin)
-            let height:CGFloat
-            switch style.fit {
-            case .page:height=min(w,h)
-            case .width:height=w
-            case .height:height=h
-            case .fill:height=PageGeometry.fillHeight(viewport:bounds.size,ratio:ratio,gap:gap)
+            let size:CGSize
+            if style.fit == .fill {
+                size=PageGeometry.adaptiveSize(viewport:bounds.size,ratio:ratio,gap:gap)
+            } else {
+                let fitted=style.fit == .width ? w:(style.fit == .height ? h:min(w,h))
+                size=CGSize(width:fitted*ratio+gap,height:fitted)
             }
-            let size=CGSize(width:height*ratio+gap,height:height)
+            let height=size.height
             canvas.frame=CGRect(origin:.zero,size:size)
             var x:CGFloat=0
             for slot in pictures.indices {
@@ -141,7 +141,7 @@ struct Paper: UIViewRepresentable {
             contentSize=size
             centerImage()
             if style.fit == .fill {
-                contentOffset=PageGeometry.fillOffset(content:size,viewport:bounds.size,rtl:bindings.rtl)
+                contentOffset=CGPoint(x:-contentInset.left,y:-contentInset.top)
             } else {
                 let start=bindings.rtl ? max(-contentInset.left,size.width-bounds.width+contentInset.right) : -contentInset.left
                 contentOffset=CGPoint(x:start,y:-contentInset.top)
@@ -215,9 +215,7 @@ struct Paper: UIViewRepresentable {
             let start=across ? initialOffset.x:initialOffset.y
             let leading=across ? -contentInset.left : -contentInset.top
             let trailing=across ? contentSize.width-bounds.width+contentInset.right : contentSize.height-bounds.height+contentInset.bottom
-            let viewport=across ? bounds.width:bounds.height
-            let allowance:CGFloat=bindings.style.fit == .fill ? max(2,viewport*0.12):2
-            guard (across ? d.x:d.y)>0 ? start<=leading+allowance : start>=trailing-allowance else {return}
+            guard (across ? d.x:d.y)>0 ? start<=leading+2 : start>=trailing-2 else {return}
             bindings.turn(across ? (d.x>0)==bindings.rtl : (d.y>0)==(axis == .down))
         }
         @objc private func hit(_ tap:UITapGestureRecognizer) {
