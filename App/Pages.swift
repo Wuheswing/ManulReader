@@ -65,18 +65,18 @@ private actor InkProcessor {
             try Task.checkCancellation()
             result.images[i]=try autoreleasepool {
                 guard let raw=input.images[i].cgImage else {throw Issue("图像不可用")}
-                let factor=mode>1 ? 2:1
-                // Cap the working set even for a two-page scan on older iPads.
-                let area=Double(raw.width)*Double(raw.height)
-                let scale=mode>1 ? min(1,sqrt(3_500_000/area)):1
-                let w=max(1,Int(Double(raw.width)*scale)),h=max(1,Int(Double(raw.height)*scale))
+                let w=raw.width,h=raw.height
+                let compact=mode>1 && w*h>4_200_000
+                let factor=mode>1 && !compact ? 2:1
                 let source=try PDFBook.bitmap(CGSize(width:w,height:h))
-                source.interpolationQuality = .high
+                source.interpolationQuality = .none
                 source.draw(raw,in:CGRect(x:0,y:0,width:w,height:h))
                 let dest=try PDFBook.bitmap(CGSize(width:w*factor,height:h*factor))
-                guard let src=source.data,let dst=dest.data,
-                      repairInk(src.assumingMemoryBound(to:UInt8.self),dst.assumingMemoryBound(to:UInt8.self),
-                                Int32(w),Int32(h),Int32(mode))==1,let image=dest.makeImage() else {
+                guard let src=source.data?.assumingMemoryBound(to:UInt8.self),
+                      let dst=dest.data?.assumingMemoryBound(to:UInt8.self) else {throw Issue("图像不可用")}
+                let ok=compact ? repairInkCompact(src,dst,Int32(w),Int32(h),Int32(mode))
+                               : repairInk(src,dst,Int32(w),Int32(h),Int32(mode))
+                guard ok==1,let image=dest.makeImage() else {
                     throw Issue("内存不足，已保留原图")
                 }
                 return UIImage(cgImage:image)

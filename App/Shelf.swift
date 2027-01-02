@@ -30,7 +30,8 @@ struct Jacket:View {
                 } else { Image(systemName:"book.closed.fill").foregroundStyle(.white.opacity(0.4)) }
             }.frame(width:g.size.width,height:g.size.height).clipped()
         }
-        .task(id:book.id) {
+        .task(id:book.jacketKey) {
+            cover=nil
             let next=try? await CoverQueue.shared.image(book)
             if !Task.isCancelled { withAnimation(reduce ? nil:.easeOut(duration:0.18)) {cover=next} }
         }
@@ -117,7 +118,7 @@ struct Spines:View {
     @Environment(\.displayScale) private var scale
     @State private var art:UIImage?
     var body:some View {
-        let key="\(finish.rawValue)-\(width)-\(scale)-\(index%45)-"+books.map{$0.id+"|"+$0.title}.joined(separator:"/")
+        let key="\(finish.rawValue)-\(width)-\(scale)-\(index%45)-"+books.map{$0.jacketKey+"|"+$0.title}.joined(separator:"/")
         ZStack {
             if let art { Image(uiImage:art).resizable() }
             else { RoundedRectangle(cornerRadius:3).fill(Color(white:0.115)) }
@@ -177,7 +178,8 @@ struct ContinueCard:View {
     let book:Volume
     let width:CGFloat
     let open:()->Void
-    let details:()->Void
+    let action:(BookCommand)->Void
+    @Environment(\.colorScheme) private var theme
     var body:some View {
         let h=width*0.355
         ZStack {
@@ -190,8 +192,8 @@ struct ContinueCard:View {
                     HStack(spacing:11) {
                         Jacket(book:book).frame(width:h*0.51,height:h*0.78).clipShape(RoundedRectangle(cornerRadius:2))
                         VStack(alignment:.leading,spacing:2) {
-                            Text(book.series).font(.system(size:h*0.155,weight:.bold)).lineLimit(1)
-                            Text(book.title).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
+                            Text(book.title).font(.system(size:h*0.155,weight:.bold)).lineLimit(1)
+                            Text(book.series).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
                             HStack(spacing:4) {
                                 if book.done { Image(systemName:"checkmark.circle") }
                                 else {
@@ -205,10 +207,16 @@ struct ContinueCard:View {
                         Spacer(minLength:0)
                     }.padding(.leading,h*0.09).contentShape(Rectangle())
                 }
-                Button(action:details){Image(systemName:"ellipsis").font(.headline).frame(width:36,height:h)}
+                Menu {
+                    BookMenu(book:book,perform:action)
+                } label:{
+                    Image(systemName:"ellipsis").font(.headline).frame(width:44,height:h).contentShape(Rectangle())
+                }.menuOrder(.fixed).tint(.white).accessibilityLabel("管理 "+book.title).accessibilityIdentifier("recentMenu")
+                    .environment(\.colorScheme,theme)
             }
         }
         .frame(width:width,height:h).bevel(14).foregroundStyle(.white).environment(\.colorScheme,.dark)
+        .contextMenu { BookMenu(book:book,perform:action) }
     }
 }
 
@@ -241,6 +249,18 @@ struct Home:View {
     @State var pending:Volume?
     @State private var snapshot=ShelfSnapshot()
     @State private var loaded=false
+    @State private var request:BookRequest?
+    @State private var pendingGroup:CollectionSet?
+    @State private var vault=false
+    @State private var privateSelection:Volume?
+    @ObservedObject private var resume=ResumeRequest.shared
+    private func perform(_ command:BookCommand,on book:Volume) {
+        switch command {
+        case .hide:library.edit(book){$0.hideHistory=true}
+        case .download:Task {await library.download(book)}
+        default:request=BookRequest(book:book,command:command)
+        }
+    }
     var shelfQuery:ShelfQuery? {
         guard library.current==nil,tab==0 else { return nil }
         return ShelfQuery(revision:library.revision,filter:library.filter,search:search ? query:"",order:order,reversed:reversed,samples:samples)
@@ -294,10 +314,32 @@ struct Home:View {
             Volumes(group:group) { item in pending=item;selected=nil }
         }
         .sheet(isPresented:$stats) { Statistics() }
+        .sheet(item:$request,onDismiss:{
+            if let pendingGroup {selected=pendingGroup;self.pendingGroup=nil}
+        }) { item in
+            BookPanel(request:item) {
+                pendingGroup=snapshot.sets.first{$0.items.contains(where:{$0.id==item.book.id})}
+            }
+        }
+        .sheet(isPresented:$vault,onDismiss:{
+            if let privateSelection {library.openPrivate(privateSelection);self.privateSelection=nil}
+        }) {
+            PrivateShelf {privateSelection=$0}
+        }
+        .onChange(of:resume.pending,initial:true) {_,pending in
+            guard pending else {return}
+            resume.pending=false
+            guard library.current==nil else {return}
+            let pinned=UserDefaults.standard.string(forKey:"siriVolume")
+            let valid=library.items.filter{$0.hideHistory != true && (samples || $0.origin != .sample)}
+            if let next=valid.first(where:{$0.id==pinned}) ?? valid.filter({$0.opened != nil}).max(by:{$0.opened! < $1.opened!}) {
+                library.open(next)
+            } else {library.message="没有可继续阅读的漫画"}
+        }
         .fileImporter(isPresented:$importer,allowedContentTypes:[.pdf],allowsMultipleSelection:true) { result in
             if case let .success(files)=result { tab=0;Task {await library.addLocal(files)} }
         }
-        .fullScreenCover(item:$library.current){item in Reader(item).environmentObject(library).privacyCurtain(hideSwitcher && scenePhase != .active)}
+        .fullScreenCover(item:$library.current){item in Reader(item).environmentObject(library).privacyCurtain((hideSwitcher || item.privateBook==true) && scenePhase != .active)}
         .alert("墨架",isPresented:Binding(get:{library.message != nil},set:{_ in library.message=nil})) { Button("知道了"){library.message=nil} } message:{ Text(library.message ?? "") }
     }
     func toolbar(_ wide:Bool)->some View {
@@ -316,6 +358,7 @@ struct Home:View {
                         }
                         Divider()
                     }
+                    Button {vault=true} label:{Label("私密书库",systemImage:"lock.fill")}
                     Button {stats=true} label:{Label("阅读统计",systemImage:"chart.bar.fill")}
                     Button {tab=2;category = .bookmarks} label:{Label("书签",systemImage:"bookmark.fill")}
                     Button {tab=2;category = .appearance} label:{Label("外观",systemImage:"paintpalette")}
@@ -362,9 +405,9 @@ struct Home:View {
                     ScrollView(.horizontal,showsIndicators:false) {
                         LazyHStack(spacing:11) {
                             ForEach(history.prefix(15)) { v in
-                                ContinueCard(book:v,width:min(300,max(228,width*0.224)),open:{library.open(v)},details:{
-                                    selected=entries.first(where:{$0.items.contains(where:{$0.id==v.id})})
-                                })
+                                ContinueCard(book:v,width:min(300,max(228,width*0.224)),open:{library.open(v)}) {command in
+                                    perform(command,on:v)
+                                }
                             }
                         }.scrollTargetLayout().padding(.horizontal,18)
                     }.scrollTargetBehavior(.viewAligned).buttonStyle(ShelfPress())

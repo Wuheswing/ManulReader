@@ -108,7 +108,9 @@ struct Preferences:View {
         case .stats: ReadingStats()
         case .bookmarks: BookmarkList()
         case .downloads: DownloadList()
-        case .storage: StorageDetails()
+        case .storage:
+            StorageDetails()
+            RemovedBooks()
         case .privacy:
             Section("隐私与安全") {
                 Toggle("在多任务预览中隐藏内容",isOn:$hideSwitcher)
@@ -194,6 +196,24 @@ private struct StorageDetails:View {
                     return ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)
                 }
             }.value
+        }
+    }
+}
+
+private struct RemovedBooks:View {
+    @EnvironmentObject private var library:Library
+    var body:some View {
+        let hidden=library.removedBooks
+        if !hidden.isEmpty {
+            Section("已从书库移除的网盘漫画") {
+                ForEach(hidden){book in
+                    HStack {
+                        Text(book.series+" · "+book.title)
+                        Spacer()
+                        Button("恢复"){library.edit(book){$0.removed=nil}}.buttonStyle(.borderless)
+                    }
+                }
+            }
         }
     }
 }

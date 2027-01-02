@@ -98,17 +98,16 @@ struct Reader:View {
         }
         .overlay {
             // Keep the control hierarchy independent of PDF swaps and page transitions.
-            ZStack {
-                if style.floating { floatingControls }
-                else { classicControls.environment(\.colorScheme,.dark) }
+            if controls {
+                ZStack {
+                    if style.floating { floatingControls }
+                    else { classicControls.environment(\.colorScheme,.dark) }
+                }
+                .buttonStyle(ReaderButtonStyle { pressed in
+                    if pressed {autoHide?.cancel()} else {scheduleHide()}
+                })
+                .transition(.identity)
             }
-            .buttonStyle(ReaderButtonStyle { pressed in
-                if pressed {autoHide?.cancel()} else {scheduleHide()}
-            })
-            .opacity(controls ? 1:0)
-            .animation(reduceMotion ? nil:.easeOut(duration:0.13),value:controls)
-            .allowsHitTesting(controls)
-            .accessibilityHidden(!controls)
         }
         .accessibilityAction(.escape) { closeReader() }
         .foregroundStyle(.primary)
@@ -124,6 +123,7 @@ struct Reader:View {
         }
         .onDisappear {if locked {ReaderDelegate.lock(false);locked=false};task?.cancel();autoHide?.cancel();active?.cancel();warm?.cancel();library.flushProgress()}
         .onChange(of:phase) {_,value in
+            if value == .background && volume.privateBook==true {closeReader();return}
             if value != .active {library.flushProgress();warm?.cancel();warm=nil}
             else {warmNext()}
         }
@@ -394,7 +394,7 @@ struct Reader:View {
         }
         let target=forward ? page.last+1:page.first-1
         if target>=0 && target<volume.count { load(target,forward ? 0:1,animate:true);return }
-        let siblings=style.autoVolume ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
+        let siblings=style.autoVolume && volume.privateBook != true ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
         if let i=siblings.firstIndex(where:{$0.id==volume.id}),siblings.indices.contains(i+(forward ? 1:-1)) {
             warm?.cancel();warm=nil
             scrub=nil

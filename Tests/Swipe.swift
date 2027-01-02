@@ -1,6 +1,21 @@
 import XCTest
 import UIKit
 final class ShelfTests:XCTestCase {
+    @MainActor func testContinueActions() {
+        let app=XCUIApplication()
+        app.launch()
+        let menu=app.buttons.matching(identifier:"recentMenu").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:40))
+        menu.tap()
+        let details=app.buttons["详情"]
+        XCTAssertTrue(details.waitForExistence(timeout:12))
+        let shot=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        shot.name="Continue menu";shot.lifetime = .keepAlways;add(shot)
+        details.tap()
+        XCTAssertTrue(app.buttons["查看分卷目录"].waitForExistence(timeout:12))
+        app.buttons["关闭"].tap()
+        app.terminate()
+    }
     @MainActor func testReading() throws {
         continueAfterFailure=false
         let app=XCUIApplication()

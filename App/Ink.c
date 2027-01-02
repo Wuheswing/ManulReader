@@ -10,7 +10,7 @@
 typedef struct {
     const uint8_t *input;
     uint8_t *output;
-    int w,h,mode;
+    int w,h,mode,compact;
     float *lum;
     simd_float4 weights[25][8],bias[8],head[4][8];
     float offset[4];
@@ -55,6 +55,23 @@ static void stripe(void *context,size_t block) {
             job->output[4*i+3]=pixel[3];
             continue;
         }
+        // Boost intermediate tones on ink edges only. Stay gentle on paper
+        // grain, saturated colors, hard transitions and the soft-line head.
+        float a=lum[i-(x>0)],b=lum[i+(x<w-1)];
+        float c=lum[i-(y>0?w:0)],d0=lum[i+(y<h-1?w:0)];
+        float edge=lum[i]-.25f*(a+b+c+d0);
+        float gate=fminf(1,fmaxf(0,(fabsf(edge)-.015f)*24));
+        float chroma=fmaxf(pixel[0],fmaxf(pixel[1],pixel[2]))-fminf(pixel[0],fminf(pixel[1],pixel[2]));
+        float gain=(job->mode==2?.28f:.075f)*gate*fmaxf(0,1-chroma/72);
+        float boost=fmaxf(-14,fminf(14,255*gain*edge));
+        if(job->compact) {
+            // Resolve a predicted block at source resolution without allocating
+            // the entire 2x spread or reducing the model input beforehand.
+            float delta=.25f*(shift[0]+shift[1]+shift[2]+shift[3])+boost;
+            for(int k=0;k<3;k++) job->output[4*i+k]=byte(pixel[k]+delta);
+            job->output[4*i+3]=pixel[3];
+            continue;
+        }
         for(int s=0;s<4;s++){
             int dx=(s&1)?(x<w-1):-(x>0);
             int dy=(s&2)?(y<h-1?w:0):-(y>0?w:0);
@@ -62,7 +79,7 @@ static void stripe(void *context,size_t block) {
             uint8_t *dest=job->output+4*((2*y+(s>>1))*2*w+2*x+(s&1));
             // Bilinear chroma + learned high-resolution luminance.
             float bilinear=.1875f*(lum[j]+lum[l])+.0625f*lum[m]+.5625f*lum[i];
-            float d=shift[s]+255*(lum[i]-bilinear);
+            float d=shift[s]+boost+255*(lum[i]-bilinear);
             for(int k=0;k<3;k++){
                 float v=.5625f*pixel[k]+.1875f*(job->input[4*j+k]+job->input[4*l+k])+.0625f*job->input[4*m+k];
                 dest[k]=byte(v+d);
@@ -72,10 +89,10 @@ static void stripe(void *context,size_t block) {
     }
 }
 
-int repairInk(const uint8_t *input,uint8_t *output,int width,int height,int mode) {
+static int runInk(const uint8_t *input,uint8_t *output,int width,int height,int mode,int compact) {
     if(!input || !output || width<=0 || height<=0 || width>16384 || height>16384 ||
        (size_t)width*height>32000000 || mode<1 || mode>3) return 0;
-    InkJob job={.input=input,.output=output,.w=width,.h=height,.mode=mode};
+    InkJob job={.input=input,.output=output,.w=width,.h=height,.mode=mode,.compact=compact};
     job.lum=malloc(sizeof(float)*width*height);
     if(!job.lum) return 0;
     for(int i=0;i<width*height;i++){
@@ -94,4 +111,12 @@ int repairInk(const uint8_t *input,uint8_t *output,int width,int height,int mode
     dispatch_apply_f((height+31)/32,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),&job,stripe);
     free(job.lum);
     return 1;
+}
+
+int repairInk(const uint8_t *input,uint8_t *output,int width,int height,int mode) {
+    return runInk(input,output,width,height,mode,0);
+}
+
+int repairInkCompact(const uint8_t *input,uint8_t *output,int width,int height,int mode) {
+    return runInk(input,output,width,height,mode,1);
 }

@@ -213,7 +213,7 @@ struct ReadingOptions:View {
                 adjustment("降低亮度",value:$preferences.style.dim,range:0...70,step:5,unit:"%")
                 adjustment("暖色滤镜",value:$preferences.style.warmth,range:0...35,step:5,unit:"%")
             } header:{Text("AI 画质修复与护眼")}
-              footer:{Text("降噪保留原尺寸。超分高质量适合勾线清晰的漫画，软线条超分高质量适合柔和笔触。先显示原图，处理完成后自动换成高清图。")}
+              footer:{Text("降噪保留原尺寸。超分高质量着重增强小字和墨线边缘，软线条超分高质量会保留更多灰阶过渡。先显示原图，处理完成后自动换成高清图。")}
             }
             if section == .all || section == .language {
             Section {

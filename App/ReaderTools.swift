@@ -52,6 +52,7 @@ struct Bookmark:Codable,Identifiable {
     func find(_ volume:Volume)->Bookmark? {
         marks.first{$0.book==volume.id && $0.page==volume.page && $0.half==volume.part}
     }
+    func removeAll(for book:String) {marks.removeAll{$0.book==book}}
     func remove(_ mark:Bookmark) { marks.removeAll{$0.id==mark.id} }
     func toggle(_ volume:Volume) {
         if let mark=find(volume) {remove(mark)}
@@ -65,13 +66,15 @@ struct BookmarkList:View {
     var seek:((Bookmark)->Void)?=nil
     var body:some View {
         let store=Bookmarks.shared
-        let entries=store.marks.filter{bookID==nil || $0.book==bookID}
+        let visible=library.items
+        let known=Set(visible.map(\.id))
+        let entries=store.marks.filter{bookID==nil ? known.contains($0.book):$0.book==bookID}
         Section("书签") {
             if entries.isEmpty {
                 ContentUnavailableView("还没有书签",systemImage:"bookmark",description:Text("阅读时轻点书签图标，就能保存当前页。"))
             }
             ForEach(entries) { mark in
-                let volume=library.items.first{$0.id==mark.book}
+                let volume=visible.first{$0.id==mark.book} ?? (bookID==mark.book ? library.current:nil)
                 Button {
                     if let seek {seek(mark)}
                     else if var volume {

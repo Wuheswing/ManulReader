@@ -2,7 +2,10 @@ import SwiftUI
 import PDFKit
 
 @MainActor final class Library:ObservableObject {
-    private(set) var items:[Volume]=[] {
+    var items:[Volume] {catalog.filter(\.isVisible)}
+    var privateBooks:[Volume] {catalog.filter{$0.privateBook==true && $0.removed != true}}
+    var removedBooks:[Volume] {catalog.filter{$0.removed==true}}
+    private var catalog:[Volume]=[] {
         willSet { if current==nil {objectWillChange.send()} }
         didSet { revision &+= 1 }
     }
@@ -24,8 +27,8 @@ import PDFKit
     init() {
         Storage.prepare()
         connected = !Storage.token.isEmpty
-        if let data=try? Data(contentsOf:Storage.catalog), let books=try? JSONDecoder().decode([Volume].self,from:data) { items=books }
-        if items.isEmpty { items=Samples.items }
+        if let data=try? Data(contentsOf:Storage.catalog), let books=try? JSONDecoder().decode([Volume].self,from:data) { catalog=books }
+        if catalog.isEmpty { catalog=Samples.items }
         #if targetEnvironment(simulator)
         if let url=ProcessInfo.processInfo.environment["TEST_PDF"] {
             current=Volume(id:"testing",series:"测试",title:"三页",origin:.test,path:url,bytes:Int64(ProcessInfo.processInfo.environment["TEST_SIZE"] ?? "") ?? 0)
@@ -35,7 +38,7 @@ import PDFKit
     func save() {
         deferredProgress?.cancel();deferredProgress=nil
         pendingWrite?.cancel()
-        let snapshot=items
+        let snapshot=catalog
         let write=DispatchWorkItem { [weak self] in
             do {
                 let keepSamples=snapshot.allSatisfy{$0.origin == .sample}
@@ -49,21 +52,63 @@ import PDFKit
         writer.async(execute:write)
     }
     func resetDemo() {
-        if !items.contains(where:{$0.origin == .sample}) { items += Samples.items }
+        if !catalog.contains(where:{$0.origin == .sample}) { catalog += Samples.items }
         filter="全部"
     }
-    func open(_ item:Volume) { current=items.first(where:{$0.id==item.id}) ?? item }
+    func open(_ item:Volume) { current=catalog.first{$0.id==item.id && $0.isVisible} }
+    func openPrivate(_ item:Volume) { current=privateBooks.first{$0.id==item.id} }
+    func edit(_ book:Volume,_ change:(inout Volume)->Void) {
+        guard let i=catalog.firstIndex(where:{$0.id==book.id}) else {return}
+        var updated=catalog[i]
+        change(&updated)
+        catalog[i]=updated
+        save()
+    }
+    func rename(_ book:Volume,to value:String) {
+        edit(book) { volume in
+            let original=volume.originalTitle ?? volume.title
+            volume.title=value.isEmpty ? original:value
+            volume.originalTitle=volume.title==original ? nil:original
+        }
+    }
+    func move(_ book:Volume,to value:String) {
+        edit(book) { volume in
+            let original=volume.originalSeries ?? volume.series
+            volume.series=value.isEmpty ? original:value
+            volume.originalSeries=volume.series==original ? nil:original
+        }
+    }
+    func setJacket(_ book:Volume,id:UUID?) {
+        guard let existing=catalog.first(where:{$0.id==book.id}) else {return}
+        edit(book){$0.jacketID=id}
+        if let url=existing.customCover {try? FileManager.default.removeItem(at:url)}
+    }
+    func deleteFromShelf(_ book:Volume) throws {
+        guard !downloads.contains(book.id) else {throw Issue("请等下载完成后再删除")}
+        if book.hasCopy {try FileManager.default.removeItem(at:book.fileURL)}
+        if book.origin == .baidu {
+            // A tombstone keeps the normal automatic scan from undoing deletion.
+            edit(book){$0.removed=true}
+        } else {
+            catalog.removeAll{$0.id==book.id}
+            if let url=book.customCover {try? FileManager.default.removeItem(at:url)}
+            Bookmarks.shared.removeAll(for:book.id)
+            save()
+        }
+        try? FileManager.default.removeItem(at:book.coverURL)
+    }
     func progress(_ volume:Volume) {
-        guard let i=items.firstIndex(where:{$0.id==volume.id}) else { return }
-        var updated=items[i]
+        guard let i=catalog.firstIndex(where:{$0.id==volume.id}) else { return }
+        var updated=catalog[i]
         updated.page=volume.page
         updated.part=volume.part
         updated.count=volume.count
         updated.done=volume.done
         updated.opened=volume.opened
+        updated.hideHistory=nil
         updated.split=volume.split
         updated.rtl=volume.rtl
-        items[i]=updated
+        catalog[i]=updated
         deferredProgress?.cancel()
         deferredProgress=Task { [weak self] in
             do {try await Task.sleep(for:.milliseconds(450))} catch {return}
@@ -87,8 +132,8 @@ import PDFKit
                     try FileManager.default.copyItem(at:url,to:target)
                     return pdf.numberOfPages
                 }.value
-                items.removeAll{$0.origin == .sample}
-                items.append(v)
+                catalog.removeAll{$0.origin == .sample}
+                catalog.append(v)
                 filter="全部"
                 save()
             } catch { message=error.localizedDescription }
@@ -104,11 +149,11 @@ import PDFKit
         cancel()
         try? Storage.saveToken("")
         connected=false
-        for item in items where item.origin == .baidu { try? FileManager.default.removeItem(at:item.coverURL) }
-        items.removeAll{$0.origin == .baidu && !$0.hasCopy}
+        for item in catalog where item.origin == .baidu { try? FileManager.default.removeItem(at:item.coverURL) }
+        catalog.removeAll{$0.origin == .baidu && !$0.hasCopy}
         status="已断开，离线卷保留"
         filter="全部"
-        if items.isEmpty { items=Samples.items }
+        if catalog.isEmpty { catalog=Samples.items }
         save()
     }
     func connect(token:String,dir:String) async throws {
@@ -131,7 +176,7 @@ import PDFKit
         worker=Task {
             var queue=[start], seen=Set([start])
             var n=0,found=0,errors=0
-            var old=Dictionary(items.filter{$0.origin == .baidu}.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
+            var old=Dictionary(catalog.filter{$0.origin == .baidu}.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
             var received=[String:Volume]()
             var additions=[Volume]()
             while n<queue.count {
@@ -159,7 +204,7 @@ import PDFKit
                     }
                     found=received.count
                     if !additions.isEmpty && (n==1 || n%6==0 || n==queue.count) {
-                        items=items.filter{$0.origin != .sample}+additions
+                        catalog=catalog.filter{$0.origin != .sample}+additions
                         additions.removeAll(keepingCapacity:true)
                     }
                     status="已读 \(n) / \(queue.count) 个目录 · \(found) 卷"
@@ -171,22 +216,24 @@ import PDFKit
                 if n<queue.count { try? await Task.sleep(nanoseconds:280_000_000) }
             }
             guard stamp==generation else { return }
-            if !additions.isEmpty { items=items.filter{$0.origin != .sample}+additions }
-            items=items.compactMap { book in
+            if !additions.isEmpty { catalog=catalog.filter{$0.origin != .sample}+additions }
+            catalog=catalog.compactMap { book in
                 guard book.origin == .baidu else { return book }
-                guard let fresh=received[book.id] else { return errors==0 && !book.hasCopy ? nil:book }
+                guard let fresh=received[book.id] else { return errors==0 && !book.hasCopy && book.privateBook != true && book.removed != true ? nil:book }
                 var updated=book
-                updated.series=fresh.series;updated.path=fresh.path;updated.title=fresh.title;updated.bytes=fresh.bytes
+                if book.originalSeries==nil {updated.series=fresh.series} else {updated.originalSeries=fresh.series}
+                if book.originalTitle==nil {updated.title=fresh.title} else {updated.originalTitle=fresh.title}
+                updated.path=fresh.path;updated.bytes=fresh.bytes
                 return updated
             }
             scanning=false
             status="已同步 \(found) 卷"+(errors>0 ? "，\(errors) 个目录失败":"")
-            if items.isEmpty { items=Samples.items }
+            if catalog.isEmpty { catalog=Samples.items }
             save()
         }
     }
     func download(_ item:Volume) async {
-        guard !downloads.contains(item.id),item.origin == .baidu else { return }
+        guard !downloads.contains(item.id),item.origin == .baidu,!item.hasCopy else { return }
         downloads.insert(item.id)
         defer { downloads.remove(item.id) }
         do {
@@ -202,7 +249,7 @@ import PDFKit
     }
     func remove(_ v:Volume) {
         if v.hasCopy { try? FileManager.default.removeItem(at:v.fileURL) }
-        if v.origin == .device { items.removeAll{$0.id==v.id} }
+        if v.origin == .device { catalog.removeAll{$0.id==v.id} }
         revision &+= 1
         objectWillChange.send()
         save()
@@ -227,6 +274,7 @@ struct ShelfSnapshot {
             var snapshot=ShelfSnapshot()
             for book in books {
                 try Task.checkCancellation()
+                if !book.isVisible {continue}
                 if !query.samples && book.origin == .sample { continue }
                 switch query.filter {
                 case "本地": if book.origin != .device { continue }
@@ -262,7 +310,7 @@ struct ShelfSnapshot {
             }
             if query.reversed {snapshot.sets.reverse()}
             let included=Set(snapshot.sets.flatMap{$0.items.map(\.id)})
-            snapshot.history=Array(visible.filter{$0.opened != nil && included.contains($0.id)}.sorted{$0.opened! > $1.opened!}.prefix(15))
+            snapshot.history=Array(visible.filter{$0.hideHistory != true && $0.opened != nil && included.contains($0.id)}.sorted{$0.opened! > $1.opened!}.prefix(15))
             return snapshot
         }
         return try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})
@@ -284,7 +332,7 @@ actor CoverQueue {
         if waiters.isEmpty { slots+=1 } else { waiters.removeFirst().resume() }
     }
     func image(_ item:Volume) async throws -> UIImage {
-        let key=item.origin == .sample ? "demo/"+item.path:item.id
+        let key=item.jacketID==nil && item.origin == .sample ? "demo/"+item.path:item.jacketKey
         try Task.checkCancellation()
         if let cached=memory.object(forKey:key as NSString) {return cached}
         if let current=active[key] { return try await current.value }
@@ -294,6 +342,7 @@ actor CoverQueue {
         if let cached=memory.object(forKey:key as NSString) {return cached}
         if let current=active[key] { return try await current.value }
         let work=Task.detached(priority:.utility) {
+            if let url=item.customCover,let image=UIImage(contentsOfFile:url.path) {return image.preparingForDisplay() ?? image}
             if item.origin == .sample { return try Samples.page(item,0) }
             if let image=UIImage(contentsOfFile:item.coverURL.path) { return image.preparingForDisplay() ?? image }
             let page=try await PDFBook(item).render(0,cover:true)

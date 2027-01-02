@@ -24,7 +24,23 @@ int main(void) {
         }
         for(int i=3;i<n;i+=4)assert(clean[i]==255);
         for(int i=3;i<4*n;i+=4)assert(sr[i]==255 && soft[i]==255);
+        assert(repairInkCompact(input,clean,w,h,2));
+        for(int i=3;i<n;i+=4) assert(clean[i]==255);
+        assert(repairInkCompact(input,clean,w,h,3));
+        memset(input,255,n);
+        assert(repairInkCompact(input,clean,w,h,2));
+        assert(memcmp(input,clean,n)==0);
         free(input);free(clean);free(sr);free(soft);
     }
+    // A synthetic soft ink edge should regain contrast in the resolved output.
+    uint8_t page[12*12*4], result[12*12*4];
+    const int line[]={255,255,255,245,197,65,65,197,245,255,255,255};
+    for(int i=0;i<144;i++){
+        memset(page+i*4,line[i%12],3);
+        page[i*4+3]=255;
+    }
+    assert(repairInkCompact(page,result,12,12,2));
+    assert(result[4*(6*12+4)]-result[4*(6*12+5)]>132);
+    puts("PASS compact ink edge contrast and flat paper");
     puts("PASS denoise, distinct 2x subpixel heads, odd widths and alpha");
 }

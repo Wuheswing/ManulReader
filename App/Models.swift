@@ -29,6 +29,16 @@ struct Volume: Identifiable, Codable, Hashable {
     var done = false
     var rtl: Bool?
     var split: Bool?
+    // Optional so catalogs created before 1.5 still decode.
+    var originalTitle:String?
+    var originalSeries:String?
+    var jacketID:UUID?
+    var privateBook:Bool?
+    var hideHistory:Bool?
+    var removed:Bool?
+    var isVisible:Bool {privateBook != true && removed != true}
+    var jacketKey:String {id+"/"+(jacketID?.uuidString ?? "pdf")}
+    var customCover:URL? {jacketID.map{Storage.jackets.appendingPathComponent($0.uuidString+".jpg")}}
     var progress: Double {
         done ? 1 : (count > 0 ? min(0.99, Double(page+1)/Double(count)) : 0)
     }
@@ -54,9 +64,10 @@ enum Storage {
     static let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
     static let books = root.appendingPathComponent("Books",isDirectory:true)
     static let covers = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("Jackets",isDirectory:true)
+    static let jackets = root.appendingPathComponent("CustomJackets",isDirectory:true)
     static let catalog = root.appendingPathComponent("Library.json")
     static func prepare() {
-        for dir in [books,covers] { try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        for dir in [books,covers,jackets] { try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
     }
     static func saveToken(_ token: String) throws {
         let q = tokenQuery

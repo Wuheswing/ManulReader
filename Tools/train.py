@@ -1,8 +1,31 @@
-"""Train a compact 2x subpixel CNN on synthetic ink. Requires NumPy only."""
+"""Train a compact 2x subpixel CNN on synthetic ink. Requires NumPy and Pillow."""
 from pathlib import Path
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import sys
+
+# Only sampled patches are used during training. No font assets in the app.
+def lettering(fonts, text):
+    strips=[]
+    for name in fonts:
+        for size in (21,27,34,43,56,71):
+            font=ImageFont.truetype(name,size)
+            im=Image.new("L",(size*len(text)+24,size*2),255)
+            ImageDraw.Draw(im).text((10,5),text,font=font,fill=0)
+            im=np.asarray(im)
+            tiles=np.lib.stride_tricks.sliding_window_view(im,(10,10))
+            y,x=np.nonzero(im[5:-4,5:-4]<230)
+            idx=rng.integers(len(x),size=8500)
+            x=x[idx]+rng.integers(-3,4,len(idx))
+            y=y[idx]+rng.integers(-3,4,len(idx))
+            strips.append(tiles[y.clip(0,tiles.shape[0]-1),x.clip(0,tiles.shape[1]-1)])
+    return np.concatenate(strips)
+
+
 
 rng=np.random.default_rng(828)
+fonts=sys.argv[1:] or ["Deng.ttf","simsun.ttc","msyhbd.ttc","simkai.ttf"]
+letters=lettering(fonts,"如果还有明天漫画我们会一起出发海岸对话机器太阳骑士！不在乎，你真的知道吗？那边去来想要读书吃了什么。永日木山天明再见船长")
 a,b=np.mgrid[-4.5:5.5,-4.5:5.5].astype('f')
 def samples(n):
     def scalar(lo=0,hi=1):
@@ -18,13 +41,20 @@ def samples(n):
     dark=scalar(0,.47)
     ink=dark+(light-dark)*np.clip(.5+d*scalar(.6,1.6),0,1)
     ink=np.where(scalar()<.17,np.clip(light+scalar(.06,.25)*np.sin(x*scalar(.5,1.65)),0,1),ink)
+    # Mix dense strokes and narrow counters with the geometric line art.
+    count=n//2
+    glyphs=letters[rng.integers(len(letters),size=count)].astype("f")/255
+    ink[:count]=dark[:count]*.42+(.68+.32*light[:count]-.42*dark[:count])*glyphs
+    ink[:count]=np.where(scalar()[:count]<.13,1-ink[:count],ink[:count])
     base=ink.reshape(n,5,2,5,2).mean((2,4))
     # Softer target has a short low-pass shoulder around high contrast edges.
     hard=ink[:,4:6,4:6]
     soft=.52*hard+.12*(ink[:,3:5,4:6]+ink[:,5:7,4:6]+ink[:,4:6,3:5]+ink[:,4:6,5:7])
-    amount=scalar(0,.47)
-    blur=(np.roll(base,1,1)+np.roll(base,-1,1)+np.roll(base,1,2)+np.roll(base,-1,2))*.25
-    noisy=(1-amount)*base+amount*blur+rng.standard_normal(base.shape,dtype='f')*scalar(0,.055)
+    amount=scalar(.02,.66)
+    amount=np.where(scalar()<.16,0,amount)
+    pad=np.pad(base,((0,0),(1,1),(1,1)),mode='edge')
+    blur=(pad[:,2:,1:-1]+pad[:,:-2,1:-1]+pad[:,1:-1,2:]+pad[:,1:-1,:-2])*.25
+    noisy=(1-amount)*base+amount*blur+rng.standard_normal(base.shape,dtype='f')*scalar(0,.037)
     noisy=np.clip(noisy,0,1)
     mid=noisy[:,2,2,None]
     target=np.concatenate([hard.reshape(n,4),soft.reshape(n,4)],1)
@@ -37,16 +67,20 @@ b2=np.zeros(8,'f')
 params=[W,b1,V,b2]
 moment=[np.zeros_like(p) for p in params]
 var=[p.copy() for p in moment]
-for step in range(1,7201):
+for step in range(1,15801):
     x,y=samples(512)
     h=np.maximum(x@W+b1,0)
     e=h@V+b2-y
     g=np.clip(e,-.19,.19)/len(y)
+    # Constrain the mean residual, too: downsampling on a tablet should
+    # preserve the contrast of thin strokes in the reconstructed image.
+    residual=e.reshape(-1,2,4).mean(2,keepdims=True)
+    g+=.65*np.repeat(residual,4,axis=2).reshape(-1,8).clip(-.18,.18)/len(y)
     grad=(g@V.T)*(h>0)
     for i,d in enumerate([x.T@grad,grad.sum(0),h.T@g,g.sum(0)]):
         moment[i]=.9*moment[i]+.1*d
         var[i]=.999*var[i]+.001*d*d
-        params[i]-=(.003 if step<5700 else .00055)*(moment[i]/(1-.9**step))/(np.sqrt(var[i]/(1-.999**step))+1e-8)
+        params[i]-=(.003 if step<12700 else .00055)*(moment[i]/(1-.9**step))/(np.sqrt(var[i]/(1-.999**step))+1e-8)
 x,y=samples(16384)
 p=np.maximum(x@W+b1,0)@V+b2
 patch=x.reshape(-1,5,5)/2
