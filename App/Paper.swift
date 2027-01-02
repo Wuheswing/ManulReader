@@ -116,7 +116,7 @@ struct Paper: UIViewRepresentable {
             previous=bounds.size
             setZoomScale(1,animated:false)
             let style=bindings.style
-            let margin=CGFloat(style.margin)+(bound ? 12:0)
+            let margin:CGFloat=style.fit == .fill ? 0:CGFloat(style.margin)+(bound ? 12:0)
             let ratios=bindings.frame.images.map{$0.size.width/max(1,$0.size.height)}
             let gap=pictures.count==2 ? CGFloat(style.gap):0
             let ratio=ratios.reduce(0,+)
@@ -127,7 +127,7 @@ struct Paper: UIViewRepresentable {
             case .page:height=min(w,h)
             case .width:height=w
             case .height:height=h
-            case .fill:height=max(w,h)
+            case .fill:height=PageGeometry.fillHeight(viewport:bounds.size,ratio:ratio,gap:gap)
             }
             let size=CGSize(width:height*ratio+gap,height:height)
             canvas.frame=CGRect(origin:.zero,size:size)
@@ -141,7 +141,7 @@ struct Paper: UIViewRepresentable {
             contentSize=size
             centerImage()
             if style.fit == .fill {
-                contentOffset=CGPoint(x:(size.width-bounds.width)/2,y:(size.height-bounds.height)/2)
+                contentOffset=PageGeometry.fillOffset(content:size,viewport:bounds.size,rtl:bindings.rtl)
             } else {
                 let start=bindings.rtl ? max(-contentInset.left,size.width-bounds.width+contentInset.right) : -contentInset.left
                 contentOffset=CGPoint(x:start,y:-contentInset.top)
@@ -190,7 +190,7 @@ struct Paper: UIViewRepresentable {
             }
         }
         func centerImage() {
-            let margin=CGFloat(bindings.style.margin)+(bound ? 12:0)
+            let margin:CGFloat=bindings.style.fit == .fill ? 0:CGFloat(bindings.style.margin)+(bound ? 12:0)
             let x=max(margin,(bounds.width-contentSize.width)/2)
             let y=max(margin,(bounds.height-contentSize.height)/2)
             let inset=UIEdgeInsets(top:y,left:x,bottom:y,right:x)
@@ -215,7 +215,9 @@ struct Paper: UIViewRepresentable {
             let start=across ? initialOffset.x:initialOffset.y
             let leading=across ? -contentInset.left : -contentInset.top
             let trailing=across ? contentSize.width-bounds.width+contentInset.right : contentSize.height-bounds.height+contentInset.bottom
-            guard (across ? d.x:d.y)>0 ? start<=leading+2 : start>=trailing-2 else {return}
+            let viewport=across ? bounds.width:bounds.height
+            let allowance:CGFloat=bindings.style.fit == .fill ? max(2,viewport*0.12):2
+            guard (across ? d.x:d.y)>0 ? start<=leading+allowance : start>=trailing-allowance else {return}
             bindings.turn(across ? (d.x>0)==bindings.rtl : (d.y>0)==(axis == .down))
         }
         @objc private func hit(_ tap:UITapGestureRecognizer) {

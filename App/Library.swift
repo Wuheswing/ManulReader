@@ -213,7 +213,8 @@ struct ShelfQuery:Equatable {
     let revision:Int
     let filter:String
     let search:String
-    let recent:Bool
+    let order:ShelfOrder
+    let reversed:Bool
     let samples:Bool
 }
 
@@ -238,20 +239,30 @@ struct ShelfSnapshot {
             }
             let groups=Dictionary(grouping:visible) { $0.origin.rawValue+"|"+$0.series }
             var dates=[String:Date]()
+            var progress=[String:Double]()
             for (id,group) in groups {
                 try Task.checkCancellation()
                 if !query.search.isEmpty && !group.contains(where:{$0.series.localizedCaseInsensitiveContains(query.search) || $0.title.localizedCaseInsensitiveContains(query.search)}) { continue }
                 let sorted=group.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
-                if query.recent { dates[id]=group.compactMap(\.opened).max() }
+                if query.filter=="合集" && group.count<2 {continue}
+                if query.order == .progress {progress[id]=group.reduce(0.0){$0+$1.progress}/Double(group.count)}
+                if query.order == .latest { dates[id]=group.compactMap(\.opened).max() }
                 snapshot.sets.append(CollectionSet(id:id,items:sorted))
             }
             snapshot.sets.sort { a,b in
+                if query.order == .count && a.items.count != b.items.count {return a.items.count>b.items.count}
+                if query.order == .progress {
+                    let left=progress[a.id] ?? 0,right=progress[b.id] ?? 0
+                    if left != right {return left>right}
+                }
                 let x=dates[a.id] ?? .distantPast,y=dates[b.id] ?? .distantPast
                 if x != y { return x>y }
                 if a.items[0].origin == .sample && b.items[0].origin == .sample { return a.id<b.id }
                 return a.title.localizedStandardCompare(b.title) == .orderedAscending
             }
-            snapshot.history=Array(visible.filter{$0.opened != nil}.sorted{$0.opened! > $1.opened!}.prefix(15))
+            if query.reversed {snapshot.sets.reverse()}
+            let included=Set(snapshot.sets.flatMap{$0.items.map(\.id)})
+            snapshot.history=Array(visible.filter{$0.opened != nil && included.contains($0.id)}.sorted{$0.opened! > $1.opened!}.prefix(15))
             return snapshot
         }
         return try await withTaskCancellationHandler(operation:{try await job.value},onCancel:{job.cancel()})

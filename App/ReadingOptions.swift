@@ -51,7 +51,9 @@ struct RepairPicker:View {
 }
 
 struct ReadingStyle:Codable,Equatable {
-    var fit=PageFit.page
+    var fit=PageFit.fill
+    var fullScreenVersion=1
+    var floating=true
     var background=PageSurround.black
     var margin=0.0
     var dim=0.0
@@ -108,12 +110,18 @@ struct ReadingStyle:Codable,Equatable {
         }
         if old["transition"] as? Bool == false {old["effect"]=TurnEffect.instant.rawValue}
         if old["tap"] as? Bool == false {old["gesture"]=GestureMode.swipe.rawValue}
+        if old["fullScreenVersion"] == nil {
+            old["fit"]=PageFit.fill.rawValue
+        }
         let merged=base.merging(old){_,current in current}
         style=(try? JSONDecoder().decode(ReadingStyle.self,from:JSONSerialization.data(withJSONObject:merged))) ?? defaults
     }
 }
 
+enum ReadingSection { case all,reading,controls,language }
+
 struct ReadingOptions:View {
+    let section:ReadingSection
     @Binding var rtl:Bool
     @Binding var split:Bool
     @AppStorage("repair") private var quality=0
@@ -121,9 +129,10 @@ struct ReadingOptions:View {
     @State private var confirm=false
     var inBook=false
     var resetBook:(()->Void)?
-    init(rtl:Binding<Bool>,split:Binding<Bool>,inBook:Bool=false,resetBook:(()->Void)?=nil) {
+    init(rtl:Binding<Bool>,split:Binding<Bool>,inBook:Bool=false,section:ReadingSection = .all,resetBook:(()->Void)?=nil) {
         _rtl=rtl
         _split=split
+        self.section=section
         self.inBook=inBook
         self.resetBook=resetBook
     }
@@ -141,6 +150,7 @@ struct ReadingOptions:View {
     }
     var body:some View {
         Group {
+            if section == .all || section == .controls {
             Section {
                 Picker("翻页方向",selection:direction) {
                     ForEach(ReadingDirection.allCases,id:\.self){Text($0.rawValue).tag($0)}
@@ -158,6 +168,8 @@ struct ReadingOptions:View {
                 }
             } header:{Text("翻页方式与方向")}
               footer:{Text("横向翻页会同步调整左右页顺序。纵向翻页可独立选择阅读顺序，点击区改为屏幕上、下两侧。")}
+            }
+            if section == .all || section == .reading {
             Section {
                 Picker("显示页数",selection:$preferences.style.layout) {
                     ForEach(PageLayout.allCases,id:\.self){Text($0.rawValue).tag($0)}
@@ -180,12 +192,12 @@ struct ReadingOptions:View {
             Section("画面适配") {
                 Toggle("自动裁白边并放大",isOn:$preferences.style.trim)
                 Picker("缩放方式",selection:$preferences.style.fit) {
-                    ForEach(PageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                    ForEach(PageFit.allCases,id:\.self){Text($0 == .fill ? "全屏":$0.rawValue).tag($0)}
                 }.pickerStyle(.segmented)
-                if preferences.style.fit != .page {
-                    Text("铺满会居中放大，边缘可能超出屏幕。拖动查看，滑到边缘后再划一次翻页。").font(.footnote).foregroundStyle(.secondary)
+                if preferences.style.fit == .fill {
+                    Text("自适应全屏保持原比例，旋转或调整窗口时自动铺满。拖动可查看超出屏幕的边缘，选择整页可一次看全。").font(.footnote).foregroundStyle(.secondary)
                 }
-                adjustment("页面边距",value:$preferences.style.margin,range:0...48,step:2,unit:" pt")
+                if preferences.style.fit != .fill {adjustment("页面边距",value:$preferences.style.margin,range:0...48,step:2,unit:" pt")}
                 if split { adjustment("中缝保留",value:$preferences.style.overlap,range:0...8,step:1,unit:"%") }
                 Picker("背景",selection:$preferences.style.background) {
                     ForEach(PageSurround.allCases,id:\.self){color in
@@ -199,12 +211,16 @@ struct ReadingOptions:View {
                 adjustment("暖色滤镜",value:$preferences.style.warmth,range:0...35,step:5,unit:"%")
             } header:{Text("AI 画质修复与护眼")}
               footer:{Text("降噪保留原尺寸。超分高质量适合勾线清晰的漫画，软线条超分高质量适合柔和笔触。先显示原图，处理完成后自动换成高清图。")}
+            }
+            if section == .all || section == .language {
             Section {
                 Picker("原文语言",selection:$preferences.style.language) {
                     ForEach(SourceLanguage.allCases,id:\.self){ Text($0.rawValue).tag($0) }
                 }
             } header:{Text("生肉翻译")}
-              footer:{Text("在阅读器顶部点「译」。系统 18 及以上支持逐页识别并叠加简体中文，首次翻译可能需要下载语言包。")}
+              footer:{Text("在阅读工具栏点「译」。系统 18 及以上支持逐页识别并叠加简体中文，首次翻译可能需要下载语言包。")}
+            }
+            if section == .all || section == .controls {
             Section("手势细节") {
                 if preferences.style.gesture != .tap {
                     adjustment("翻页距离",value:$preferences.style.threshold,range:16...80,step:4,unit:" pt")
@@ -219,6 +235,7 @@ struct ReadingOptions:View {
                 Toggle("到卷末自动切换下一卷",isOn:$preferences.style.autoVolume)
             }
             Section("阅读工具栏") {
+                Toggle("悬浮工具栏与缩略图",isOn:$preferences.style.floating)
                 Toggle("隐藏工具栏后保留页码",isOn:$preferences.style.pageNumber)
                 Picker("自动隐藏",selection:$preferences.style.hideDelay) {
                     Text("常显").tag(0)
@@ -226,6 +243,8 @@ struct ReadingOptions:View {
                 }
                 Text("轻点画面中央可显示或隐藏工具栏。").font(.footnote).foregroundStyle(.secondary)
             }
+            }
+            if section == .all || section == .reading {
             Section {
                 Toggle("提前加载相邻页",isOn:$preferences.style.preload)
             } footer:{Text("提前准备下一屏，双页时同时预读两页。在线阅读会增加流量消耗。")}
@@ -238,6 +257,7 @@ struct ReadingOptions:View {
                             if let resetBook {resetBook()} else {rtl=true;split=true}
                         }
                     }
+            }
             }
         }
     }

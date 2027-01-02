@@ -2,6 +2,19 @@ import Foundation
 import CoreGraphics
 
 enum PageGeometry {
+    static func slot(_ index:Int,total:Int,cells:Int)->Int {
+        guard total>1,cells>1 else {return 0}
+        let fraction=Double(max(0,min(index,total-1)))/Double(total-1)
+        return Int((fraction*Double(cells-1)).rounded())
+    }
+    static func fillHeight(viewport:CGSize,ratio:CGFloat,gap:CGFloat)->CGFloat {
+        max(viewport.height,(viewport.width-gap)/max(0.00001,ratio))
+    }
+    static func fillOffset(content:CGSize,viewport:CGSize,rtl:Bool)->CGPoint {
+        let x=max(0,content.width-viewport.width),y=max(0,content.height-viewport.height)
+        return CGPoint(x:x<=viewport.width*0.12 ? x/2:(rtl ? x:0),y:y<=viewport.height*0.12 ? y/2:0)
+    }
+
     // Fixed PDF page pairs keep back, forward, seeking and rotation reversible.
     static func partner(of index:Int,total:Int,soloCover:Bool)->Int? {
         let offset=soloCover ? 1:0

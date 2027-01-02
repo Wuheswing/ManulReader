@@ -36,17 +36,20 @@ enum ShelfTint:String,CaseIterable {
 }
 
 struct ShelfBackdrop:View {
+    @Environment(\.colorScheme) var scheme
+    @AppStorage("finish") var finish=ShelfFinish.standard
     let tint:ShelfTint
     @Environment(\.accessibilityReduceTransparency) var reduce
     var body:some View {
         ZStack {
-            Color.black
-            if !reduce && tint != .dark {
+            Color(uiColor:.systemBackground)
+            ShelfMaterial(finish:finish)
+            if !reduce && tint != .dark && finish == .standard {
                 GeometryReader { proxy in
                     let radius=max(proxy.size.width,proxy.size.height)
                     RadialGradient(colors:[tint.colors[0],.clear],center:UnitPoint(x:0.18,y:-0.12),startRadius:0,endRadius:radius*0.73)
                     RadialGradient(colors:[tint.colors[1].opacity(0.92),.clear],center:UnitPoint(x:0.94,y:0.16),startRadius:0,endRadius:radius*0.55)
-                }
+                }.opacity(scheme == .light ? 0.055:1)
             }
         }.ignoresSafeArea().allowsHitTesting(false)
     }
@@ -123,7 +126,7 @@ struct SeriesTile:View {
                     Text(set.title).font(.headline).lineLimit(2)
                     Text(count+" · "+set.items[0].origin.label).font(.caption).foregroundStyle(.white.opacity(0.76))
                 }.padding(13)
-            }.frame(width:width,height:width*1.45).bevel(15)
+            }.frame(width:width,height:width*1.45).bevel(15).foregroundStyle(.white)
         case .stack:
             VStack(spacing:10) {
                 ZStack {
@@ -145,12 +148,12 @@ struct SeriesTile:View {
                     Text(set.title).font(.headline).lineLimit(1)
                     Text(count+" · "+next.origin.label).font(.caption).foregroundStyle(.secondary)
                     Text(next.done ? "已读完":next.opened==nil ? "未读":next.title+" · 第 \(next.page+1) 页")
-                        .font(.caption).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                        .font(.caption).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
                     ProgressView(value:next.progress).tint(.mint)
                 }
                 Spacer(minLength:0)
                 Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.padding(12).frame(width:width).background(.white.opacity(0.072)).bevel(16)
+            }.padding(12).frame(width:width).background(.primary.opacity(0.072)).bevel(16)
         }
     }
 }

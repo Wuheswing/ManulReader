@@ -130,45 +130,29 @@ struct Volumes:View {
     }
 }
 
-struct Preferences:View {
-    @AppStorage("rtl") var rtl=true
-    @AppStorage("split") var split=true
-    @AppStorage("shelfStyle") var shelfStyle=ShelfStyle.initial
-    @AppStorage("shelfTint") var shelfTint=ShelfTint.mist
-    @AppStorage("samples") var samples=true
-    @EnvironmentObject var library:Library
+struct Statistics:View {
+    @Environment(\.dismiss) var dismiss
     var body:some View {
-        Form {
-            Section("书库") {
-                ShelfPicker(style:$shelfStyle,tint:$shelfTint)
-                Toggle("显示样书",isOn:$samples).onChange(of:samples){_,flag in if flag {library.resetDemo()}}
-                Text("样书是原创封面图集，用于预览书脊和翻页。导入自己的 PDF 后，书库将自动改用实际封面。").font(.footnote).foregroundStyle(.secondary)
-            }
-            ReadingOptions(rtl:$rtl,split:$split)
-            Section {Text("墨架 · MochiShelf 1.3").foregroundStyle(.secondary)}
-        }.scrollContentBackground(.hidden).tint(.green)
+        NavigationStack {
+            List { ReadingStats() }.navigationTitle("阅读统计").toolbar{Button("完成"){dismiss()}}
+        }
     }
 }
 
-struct Statistics:View {
+struct ReadingStats:View {
     @EnvironmentObject var library:Library
-    @Environment(\.dismiss) var dismiss
     var body:some View {
         let books=library.items.filter{$0.origin != .sample}
-        NavigationStack {
-            List {
-                Section("书库概览") {
-                    LabeledContent("全部卷数",value:"\(books.count)")
-                    LabeledContent("阅读中",value:"\(books.filter{$0.opened != nil && !$0.done}.count)")
-                    LabeledContent("已读完",value:"\(books.filter{$0.done}.count)")
-                    LabeledContent("本机可读",value:"\(books.filter{$0.hasCopy}.count)")
-                }
-                Section("最近阅读") {
-                    ForEach(library.reading.filter{$0.origin != .sample}){v in
-                        VStack(alignment:.leading){Text(v.series+" · "+v.title);ProgressView(value:v.progress).tint(.green)}
-                    }
-                }
-            }.navigationTitle("阅读统计").toolbar{Button("完成"){dismiss()}}
+        Section("书库概览") {
+            LabeledContent("全部卷数",value:"\(books.count)")
+            LabeledContent("阅读中",value:"\(books.filter{$0.opened != nil && !$0.done}.count)")
+            LabeledContent("已读完",value:"\(books.filter{$0.done}.count)")
+            LabeledContent("本机可读",value:"\(books.filter{$0.hasCopy}.count)")
+        }
+        Section("最近阅读") {
+            ForEach(library.reading.filter{$0.origin != .sample}){v in
+                VStack(alignment:.leading){Text(v.series+" · "+v.title);ProgressView(value:v.progress).tint(.green)}
+            }
         }
     }
 }

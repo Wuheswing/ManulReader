@@ -61,13 +61,13 @@ struct Reader:View {
                 Paper(frame:displayed,captions:translating ? captions:[],style:style,
                       animate:animateTurn && !reduceMotion,forward:movingForward,turn:turn,rtl:rtl,toggle:{
                     withAnimation(.easeOut(duration:0.18)){controls.toggle()}
-                    if controls { scheduleHide() }
+                    if controls { scheduleHide() } else {expanded=false;scrub=nil}
                 }).ignoresSafeArea()
             }
             if style.warmth>0 {Color.orange.opacity(style.warmth/100).ignoresSafeArea().allowsHitTesting(false)}
             if style.dim>0 {Color.black.opacity(style.dim/100).ignoresSafeArea().allowsHitTesting(false)}
             if style.pageNumber && !controls {
-                Text(pageText).monospacedDigit().font(.caption).padding(7)
+                Text(pageText).foregroundStyle(.white).monospacedDigit().font(.caption).padding(7)
                     .background(.black.opacity(0.6),in:Capsule()).padding()
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
                     .allowsHitTesting(false)
@@ -79,50 +79,8 @@ struct Reader:View {
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             }
             if controls {
-                VStack(spacing:0) {
-                    HStack {
-                        Button { dismiss() } label: { Image(systemName:"chevron.backward").frame(width:40,height:44) }
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(volume.series).font(.headline).lineLimit(1)
-                            Text(volume.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            translating.toggle();captions=[];scheduleHide()
-                        } label:{
-                            Text(translating ? "原文":"译").font(.headline)
-                                .frame(width:46,height:36)
-                                .background(translating ? Color.green.opacity(0.42):Color.white.opacity(0.14),in:Capsule())
-                        }
-                        .accessibilityLabel(translating ? "关闭翻译":"生肉翻译")
-                        .accessibilityIdentifier("translate")
-                        .disabled(displayed==nil || waiting)
-                        .contextMenu {
-                            Picker("原文语言",selection:$preferences.style.language) {
-                                ForEach(SourceLanguage.allCases,id:\.self){Text($0.rawValue).tag($0)}
-                            }
-                        }
-                        Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:44,height:44) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
-                    }.padding(12).background(.ultraThinMaterial).background(.black.opacity(0.5))
-                    Spacer()
-                    VStack(spacing:8) {
-                        HStack {
-                            Button("上一页"){turn(false)}.accessibilityIdentifier("previous")
-                            Spacer()
-                            Text(scrub.map{"\(Int($0)+1) / \(volume.count)"} ?? pageText).font(.subheadline.monospacedDigit()).accessibilityIdentifier("pagination")
-                            Spacer()
-                            Button("下一页"){turn(true)}.accessibilityIdentifier("next")
-                        }.buttonStyle(.bordered).tint(.white)
-                        if volume.count>1 {
-                            Slider(value:Binding(get:{scrub ?? Double(volume.page)},set:{scrub=$0}),in:0...Double(volume.count-1),step:1) { edit in
-                                if edit { autoHide?.cancel() }
-                                else if let seek=scrub { scrub=nil;load(Int(seek),0) }
-                            }.tint(.white)
-                        }
-                        shortcuts
-                    }.padding(18).background(.ultraThinMaterial).background(.black.opacity(0.5))
-                }
-                .transition(.opacity)
+                if style.floating { floatingControls.transition(.opacity) }
+                else { classicControls.environment(\.colorScheme,.dark) }
             }
             if waiting && (showSpinner || displayed==nil) {
                 HStack{ProgressView();Text("正在读取第 \(max(0,requested)+1) 页")}.font(.caption).padding().background(.thinMaterial,in:Capsule()).allowsHitTesting(false)
@@ -139,7 +97,7 @@ struct Reader:View {
                 }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:22)).padding()
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .statusBarHidden(!controls)
         .onGeometryChange(for:Bool.self) { geo in
             geo.size.width>geo.size.height
@@ -150,13 +108,24 @@ struct Reader:View {
             showSpinner=false
             if waiting {do {try await Task.sleep(for:.milliseconds(180));showSpinner=true} catch {}}
         }
-        .onDisappear {task?.cancel();autoHide?.cancel();active?.cancel();warm?.cancel();library.flushProgress()}
+        .onDisappear {if locked {ReaderDelegate.lock(false);locked=false};task?.cancel();autoHide?.cancel();active?.cancel();warm?.cancel();library.flushProgress()}
         .onChange(of:phase) {_,value in
             if value != .active {library.flushProgress();warm?.cancel();warm=nil}
             else {warmNext()}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
             warm?.cancel();warm=nil
+        }
+        .sheet(isPresented:$showMarks,onDismiss:{scheduleHide()}) {
+            NavigationStack {
+                List {
+                    BookmarkList(bookID:volume.id) { mark in
+                        showMarks=false
+                        load(mark.page,mark.half)
+                    }
+                }.navigationTitle(volume.title).navigationBarTitleDisplayMode(.inline)
+                    .toolbar {Button("完成"){showMarks=false}}
+            }.presentationDetents([.medium,.large])
         }
         .sheet(isPresented:$showOptions,onDismiss:{scheduleHide()}) {
             NavigationStack {
@@ -175,8 +144,135 @@ struct Reader:View {
             let flip=before.rtl != after.rtl && paired && !waiting
             load(waiting ? requested:volume.page,waiting ? desiredHalf:(flip ? 1-volume.part:volume.part))
         }
+        .onChange(of:style.floating) {_,_ in expanded=false;scrub=nil}
         .onChange(of:style.language) { _,_ in captions=[] }
         .onChange(of:style.preload) { _,_ in warmNext() }
+    }
+    @State private var expanded=false
+    @State private var showMarks=false
+    @State private var locked=false
+    @Environment(\.colorScheme) private var scheme
+    private var classicControls:some View {
+        VStack(spacing:0) {
+            HStack {
+                Button { dismiss() } label: { Image(systemName:"chevron.backward").frame(width:40,height:44) }
+                VStack(alignment:.leading,spacing:3) {
+                    Text(volume.series).font(.headline).lineLimit(1)
+                    Text(volume.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                translationButton
+                Button { autoHide?.cancel();showOptions=true } label: { Image(systemName:"slider.horizontal.3").frame(width:44,height:44) }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
+            }.padding(12).background(.ultraThinMaterial).background(.black.opacity(0.5))
+            Spacer()
+            VStack(spacing:8) {
+                HStack {
+                    Button("上一页"){turn(false)}.accessibilityIdentifier("previous")
+                    Spacer()
+                    Text(scrub.map{"\(Int($0)+1) / \(volume.count)"} ?? pageText).font(.subheadline.monospacedDigit()).accessibilityIdentifier("pagination")
+                    Spacer()
+                    Button("下一页"){turn(true)}.accessibilityIdentifier("next")
+                }.buttonStyle(.bordered).tint(.white)
+                if volume.count>1 {
+                    Slider(value:Binding(get:{scrub ?? Double(volume.page)},set:{scrub=$0}),in:0...Double(volume.count-1),step:1) { edit in
+                        if edit { autoHide?.cancel() }
+                        else if let seek=scrub { scrub=nil;load(Int(seek),0) }
+                    }.tint(.white)
+                }
+                shortcuts
+            }.padding(18).background(.ultraThinMaterial).background(.black.opacity(0.5))
+        }
+        .transition(.opacity)
+    }
+    private var floatingControls:some View {
+        GeometryReader { g in
+            let short=g.size.height<405
+            VStack(spacing:8) {
+                HStack {
+                    Button {dismiss()} label:{
+                        Image(systemName:"xmark").font(.headline.bold()).frame(width:45,height:45).glass()
+                    }.accessibilityLabel("关闭阅读")
+                    Spacer()
+                    Button {
+                        withAnimation(reduceMotion ? nil:.easeOut(duration:0.18)){expanded.toggle()}
+                        scheduleHide()
+                    } label:{
+                        Text(volume.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                            .padding(.horizontal,20).frame(height:44).glass()
+                    }.accessibilityIdentifier("expandTools").accessibilityHint("展开或收起布局和画质选项")
+                    Spacer()
+                    Button {autoHide?.cancel();showMarks=true} label:{
+                        ZStack {
+                            Circle().fill(Color.primary.opacity(0.08))
+                            if volume.origin == .test { Image(systemName:"book") }
+                            else { Jacket(book:volume).clipShape(Circle()).padding(4) }
+                        }.frame(width:45,height:45).glass()
+                    }.accessibilityLabel("本卷书签")
+                }
+                HStack {
+                    Spacer()
+                    Text(scrub.map{"\(Int($0)+1) / \(volume.count) 页"} ?? pageText+" 页")
+                        .font(.subheadline.monospacedDigit().bold()).padding(.horizontal,13).frame(height:33)
+                        .glass().accessibilityIdentifier("pagination")
+                }
+                Spacer(minLength:0)
+                HStack {
+                    Spacer()
+                    if short {HStack(spacing:0){rail}.glass()}
+                    else {VStack(spacing:0){rail}.glass()}
+                }
+                if expanded {
+                    shortcuts.padding(.horizontal,16).frame(maxWidth:620,minHeight:44).glass()
+                        .transition(.opacity.combined(with:.move(edge:.bottom)))
+                }
+                if let page=displayed {
+                    ReaderStrip(engine:engine,total:page.total,first:page.first,last:page.last,rtl:rtl,
+                                scrub:$scrub,pause:{autoHide?.cancel()},seek:{load($0,0)},turn:turn)
+                }
+            }.padding(.horizontal,14).padding(.vertical,short ? 2:10)
+                .frame(width:g.size.width,height:g.size.height,alignment:.top)
+        }
+        .buttonStyle(.plain).foregroundStyle(scheme == .light ? Color.black:Color.white)
+        .tint(scheme == .light ? Color.black:Color.white)
+    }
+
+    @ViewBuilder private var rail:some View {
+        let marked=Bookmarks.shared.find(volume) != nil
+        Button {
+            Bookmarks.shared.toggle(volume)
+            scheduleHide()
+        } label:{
+            Image(systemName:marked ? "bookmark.fill":"bookmark")
+                .foregroundStyle(marked ? Color.pink:Color.primary).frame(width:46,height:44)
+        }.accessibilityLabel(marked ? "移除书签":"添加书签").disabled(waiting || displayed==nil)
+        Button {
+            locked.toggle()
+            ReaderDelegate.lock(locked)
+            scheduleHide()
+        } label:{
+            Image(systemName:locked ? "lock.rotation":"lock.open.rotation").frame(width:46,height:44)
+        }.accessibilityLabel(locked ? "解除方向锁定":"锁定阅读方向")
+        translationButton
+        Button {autoHide?.cancel();showOptions=true} label:{
+            Image(systemName:"slider.horizontal.3").frame(width:46,height:44)
+        }.accessibilityLabel("阅读设置").accessibilityIdentifier("options")
+    }
+    private var translationButton:some View {
+        Button {
+            translating.toggle();captions=[];scheduleHide()
+        } label:{
+            Text(translating ? "原文":"译").font(.headline)
+                .frame(width:46,height:36)
+                .background(translating ? Color.green.opacity(0.42):Color.white.opacity(0.14),in:Capsule())
+        }
+        .accessibilityLabel(translating ? "关闭翻译":"生肉翻译")
+        .accessibilityIdentifier("translate")
+        .disabled(displayed==nil || waiting)
+        .contextMenu {
+            Picker("原文语言",selection:$preferences.style.language) {
+                ForEach(SourceLanguage.allCases,id:\.self){Text($0.rawValue).tag($0)}
+            }
+        }
     }
     private var shortcuts:some View {
         HStack(spacing:6) {
@@ -192,10 +288,10 @@ struct Reader:View {
             Spacer()
             Menu {
                 Picker("缩放",selection:$preferences.style.fit) {
-                    ForEach(PageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}
+                    ForEach(PageFit.allCases,id:\.self){Text($0 == .fill ? "自适应全屏":$0.rawValue).tag($0)}
                 }
                 Toggle("自动裁白边",isOn:$preferences.style.trim)
-            } label:{Text(style.fit.rawValue)}
+            } label:{Text(style.fit == .fill ? "全屏":style.fit.rawValue)}
             Spacer()
             Menu {
                 RepairPicker(quality:$quality)
@@ -236,10 +332,10 @@ struct Reader:View {
     }
     func scheduleHide() {
         autoHide?.cancel()
-        guard !showOptions,!waiting,volume.origin != .test,style.hideDelay>0 else {return}
+        guard !showMarks,!expanded,scrub==nil,!showOptions,!waiting,volume.origin != .test,style.hideDelay>0 else {return}
         autoHide=Task {
             do { try await Task.sleep(for:.seconds(style.hideDelay)) } catch { return }
-            if !showOptions && error==nil { withAnimation{controls=false} }
+            if !showOptions && !showMarks && !expanded && scrub==nil && error==nil { withAnimation{controls=false} }
         }
     }
     func resetBook() {
@@ -268,6 +364,7 @@ struct Reader:View {
         let siblings=style.autoVolume ? library.items.filter{$0.series==volume.series && $0.origin==volume.origin}.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending} : []
         if let i=siblings.firstIndex(where:{$0.id==volume.id}),siblings.indices.contains(i+(forward ? 1:-1)) {
             warm?.cancel();warm=nil
+            scrub=nil
             volume=siblings[i+(forward ? 1:-1)]
             engine=PDFBook(volume)
             displayed=nil;captions=[]

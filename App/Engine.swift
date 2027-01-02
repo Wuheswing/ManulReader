@@ -170,6 +170,22 @@ final class PDFBook: @unchecked Sendable {
         init(_ page:Rendered) { value=page }
     }
     private let cache=NSCache<NSNumber,Entry>()
+    private let thumbnails=NSCache<NSNumber,UIImage>()
+    func thumbnail(_ index:Int,allowLocal:Bool) async->UIImage? {
+        let key=NSNumber(value:index)
+        if let thumb=thumbnails.object(forKey:key) {return thumb}
+        var source=cache.object(forKey:key)?.value.image
+        if source==nil,index==0 { source=UIImage(contentsOfFile:item.coverURL.path) }
+        if source==nil,allowLocal,(item.origin == .sample || item.origin == .device || item.hasCopy) {
+            do {
+                try await Task.sleep(for:.milliseconds(350))
+                source=try await render(index,cover:true).image
+            } catch {return nil}
+        }
+        guard !Task.isCancelled,let source,let small=source.preparingThumbnail(of:CGSize(width:82,height:112)) else {return nil}
+        thumbnails.setObject(small,forKey:key)
+        return small
+    }
     private final class Request: @unchecked Sendable {
         private let lock=NSLock()
         private var cancelled=false
@@ -178,6 +194,7 @@ final class PDFBook: @unchecked Sendable {
     }
     init(_ item:Volume) {
         self.item=item
+        thumbnails.countLimit=48
         cache.countLimit=6
         cache.totalCostLimit=96*1024*1024
     }

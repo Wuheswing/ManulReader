@@ -65,6 +65,7 @@ final class ShelfTests:XCTestCase {
         app.buttons["next"].tap()
         check("4 / 5",[false,true,false],0.73)
         check("4 / 5",[false,false,true],0.27)
+        app.buttons["expandTools"].tap()
         app.buttons["layoutMenu"].tap()
         app.buttons["单页"].tap()
         check("右半页",[false,true,false])
